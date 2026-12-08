@@ -1,0 +1,15 @@
+# Qgate's own state. A leaked folder is a leaked Cloudflare token.
+config.env
+serve.json
+call.log
+# Service state, one JSON file per Service.
+*.state.json
+
+# Headless snapshots and trees.
+out/
+
+# Editor and OS noise.
+target/
+*.rs.bk
+.DS_Store
+Thumbs.db

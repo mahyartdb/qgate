@@ -1,0 +1,24 @@
+[package]
+name = "qgate-service-ping"
+description = "Qgate's `ping` Service: one Call that proves a Module can reach the host."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+qgate-core = { workspace = true }
+
+# A Call reads the clock, which the workspace bans for Tool crates; clippy
+# config cannot be scoped per crate upward, and Cargo refuses overrides beside
+# `lints.workspace = true`, so the tables are repeated here (AGENTS "Effect-free").
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+disallowed_methods = "allow"
+disallowed_types = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+todo = "warn"
