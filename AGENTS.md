@@ -113,8 +113,9 @@ A page must never be reachable in the browser while its Request is absent from t
 ## Migrations
 
 - Migrations are forward-only. Never edit or rename one that has run anywhere; write a new forward one.
-- Every filename is `<crate>_<4-digit>_<verb>_<noun>.sql`, e.g. `llm_0001_create_endpoints.sql`. The migrations table is keyed on the bare filename: two crates shipping `0001_create.sql` means the second never runs, silently, forever.
-- Package migrations run together with the application's in filename order. Provider order does not order them; timestamps do.
+- Generate every migration with `cargo run -- make:migration <verb>_<noun>`, then prefix the generated filename with the crate that owns it: `<crate>_<generated name>`. Migrations are Rust files, never SQL.
+- Package migrations run together with the application's in filename order. The timestamp keeps creation order; the crate prefix keeps two crates from ever sharing a name, since the migrations table is keyed on the bare filename and a duplicate never runs.
+- A test asserts every migration filename is unique across crates.
 - The application crate owns `users`, `settings`, `secrets` and `requests_log`. No other crate creates or alters them, and no crate takes a foreign key into another crate's table. Store a soft id and check it in code.
 - A Backup is copied before any migration runs. A Host whose Version cannot read the database refuses to start and names the Backup to restore.
 - A crate's tests run its own migrations against a temporary database. They never import the application crate.
@@ -151,7 +152,7 @@ The tests that matter most, and where they live:
 - **Guard tests** (application crate): every route, with an evil `Host`, an evil `Origin`, `Origin: null`, a cross-site `Sec-Fetch-Site`, a GET that must not change State, and an SDK-shaped request to `/v1` with no `Origin`. A route that returns data without the guard fails the suite.
 - **Parity tests**: one Request sent three ways (Interface, Console, Command) gives the same Result shape and the same Failure. Assert on output, not exit code.
 - **Registry test**: every Request declared once appears exactly once as an Interface route and once as a Command, with the same input schema.
-- **Boot tests**: every Page name exists in the built page set; every Command path is in `route:list`; migration filenames are unique across crates, and an empty database migrates twice with the second a no-op.
+- **Boot tests**: every Page name exists in the built page set; every Command path is in `route:list`; every migration filename is unique across crates.
 - **Canary test**: a known secret placed in the Password, in every LLM Key and in every Credential field appears in no answer, no Log row, no log line and no Backup. Secrets are stored hashed or sealed, never readable.
 - **Listener test**: after `start`, every Dependency listener is on `127.0.0.1`; the generated mihomo YAML contains no `0.0.0.0`, a controller secret, and ports inside the managed range.
 - **Supervisor test**: a Proxy survives a session ending and a client disconnect; a crashed Dependency restarts with backoff and stops being restarted after the cap.

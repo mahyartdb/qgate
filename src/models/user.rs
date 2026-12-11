@@ -8,6 +8,8 @@ use laravel::time::Timestamp;
 pub struct User {
     pub id: u64,
     pub name: String,
+    #[auth(username)]
+    pub username: String,
     pub email: String,
     pub email_verified_at: Option<Timestamp>,
     #[serde(skip)]
@@ -25,6 +27,7 @@ impl UserFactory {
     fn definition(fake: &mut Faker) -> impl IntoCreate<User> {
         create!(User {
             name: fake.name(),
+            username: fake.unique().slug(),
             email: fake.unique().email(),
             email_verified_at: laravel::now(),
             password: "password",

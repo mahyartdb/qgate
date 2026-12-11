@@ -390,7 +390,7 @@ Owner Edits to an Endpoint need the Owner's Session and the Credential typed aga
 
 One SQLite file. One migrations table, keyed on the bare filename, shared by every crate.
 
-**Migration filenames are `<crate>_<4-digit>_<verb>_<noun>.sql`** — `llm_0001_create_endpoints.sql`. Two crates shipping the same filename means the second never runs, silently, forever, because migrations are forward-only. A test unions every registered provider's filenames and asserts uniqueness; CI migrates twice on an empty database and asserts the second run is a no-op.
+**Migration filenames are `<crate>_<timestamp>_<verb>_<noun>.rs`** — `llm_2026_12_11_090000_create_endpoints.rs`. Generate the file with `cargo run -- make:migration create_endpoints` and prefix the crate name; the framework's timestamp keeps creation order and the crate prefix keeps two crates from sharing a name. That matters because the migrations table is keyed on the bare filename: two crates shipping the same name means the second never runs, silently, forever, since migrations are forward-only. A test unions every migration filename and asserts uniqueness.
 
 Package migrations run together with the application's in filename order. Timestamps are the only ordering lever; provider order does not matter.
 
