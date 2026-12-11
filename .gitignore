@@ -1,15 +1,20 @@
-# Qgate's own state. A leaked folder is a leaked Cloudflare token.
-config.env
-serve.json
-call.log
-# Service state, one JSON file per Service.
-*.state.json
+# Rust
+/target
 
-# Headless snapshots and trees.
-out/
+# Node and Vite
+/node_modules
+/.vite
 
-# Editor and OS noise.
-target/
-*.rs.bk
-.DS_Store
-Thumbs.db
+# Vite build output and dev server hot file
+/public/build
+/public/hot
+
+# Vite SSR bundle
+/bootstrap/ssr
+
+# Local environment
+.env
+/.cargo/config.local.toml
+
+# Local SQLite database
+/storage/app/database.sqlite*

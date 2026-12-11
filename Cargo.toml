@@ -1,51 +1,26 @@
-[workspace]
-resolver = "3"
-members = [
-    "crates/qgate-core",
-    "crates/qgate-tools",
-    "crates/qgate-fronts",
-    "crates/qgate",
-    "crates/qgate-service-ping",
-]
-
-# Rune's [patch.crates-io] table lives here and only here. Every Rune line
-# names one URL and one rev; bump them together against Rune's own root
-# Cargo.toml at the pinned rev, then run `rune check`.
-# Nothing in the workspace imports Rune yet (the window is the last crate
-# written), so the table is empty until crates/qgate links it. The rev
-# verified on disk on 2026-12-08 is b5aa2ce22bf251d320717f252bff455adae28e59.
-
-[workspace.package]
-edition = "2024"
-license = "MIT"
-rust-version = "1.99.1"
+[package]
+name = "qgate"
 version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
 
-[workspace.dependencies]
-qgate-core = { path = "crates/qgate-core" }
-qgate-tools = { path = "crates/qgate-tools" }
-qgate-fronts = { path = "crates/qgate-fronts" }
-qgate-service-ping = { path = "crates/qgate-service-ping" }
+# Keep `app` as the library name when renaming the package.
+[lib]
+name = "app"
 
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
-getrandom = "0.4.4"
-rmcp = { version = "3.12.1", default-features = false }
-schemars = "1"
+[dependencies]
+laravel-rust = { version = "=0.3.0", features = ["database-sqlite"] }
+mimalloc = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", default-features = false }
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros"] }
+tracing = "0.1"
 
-[workspace.lints.rust]
-unsafe_code = "deny"
+# Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
+[profile.dev]
+debug = "line-tables-only"
 
-[workspace.lints.clippy]
-dbg_macro = "deny"
-disallowed_methods = "deny"
-disallowed_types = "deny"
-unwrap_used = "warn"
-expect_used = "warn"
-todo = "warn"
-
-# `panic = "abort"` must stay unset in every profile: `call` catches a
-# panicking Operation and returns an Internal error instead of letting it
-# kill the process (DESIGN §2), and abort would make that catch unreachable.
+[profile.dev.package."*"]
+debug = false

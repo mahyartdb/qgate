@@ -23,8 +23,20 @@ HEADER = (
 
 def parse(text):
     rows, cur = [], None
+    key, parts = None, None
     for raw in text.splitlines():
         line = raw.strip()
+        if parts is not None:
+            if line.endswith("]"):
+                line = line[:-1]
+                closing = True
+            else:
+                closing = False
+            parts.append(line)
+            if closing:
+                cur[key] = [s for s in (p.strip().rstrip(",").strip('"') for p in parts) if s]
+                key, parts = None, None
+            continue
         if not line or line.startswith("#"):
             continue
         if line == "[[capability]]":
@@ -33,16 +45,20 @@ def parse(text):
             continue
         if cur is None or "=" not in line:
             continue
-        key, val = (s.strip() for s in line.split("=", 1))
+        k, val = (s.strip() for s in line.split("=", 1))
         if val.startswith('"') and val.endswith('"'):
-            cur[key] = val[1:-1]
+            cur[k] = val[1:-1]
         elif val.lower() in ("true", "false"):
-            cur[key] = val.lower() == "true"
+            cur[k] = val.lower() == "true"
+        elif val == "[" or (val.startswith("[") and not val.endswith("]")):
+            key, parts = k, []
         elif val.startswith("[") and val.endswith("]"):
             inner = val[1:-1].strip()
-            cur[key] = [s.strip().strip('"') for s in inner.split(",") if s.strip()]
+            cur[k] = [s.strip().strip('"') for s in inner.split(",") if s.strip()]
         else:
-            cur[key] = val
+            cur[k] = val
+    if parts is not None:
+        raise SystemExit(f"capabilities.toml: array {key!r} is never closed")
     return rows
 
 

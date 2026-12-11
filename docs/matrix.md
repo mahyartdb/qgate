@@ -6,7 +6,7 @@ States move right only: `absent` -> `spike` -> `partial` -> `tested-offline` -> 
 
 | Capability | State | Milestone one | Surface | Tests | Remaining |
 | --- | --- | --- | --- | --- | --- |
-| Home | spike | yes | Shell: login, Menu, Settings, Log, Console | built_pages_point_at_files_in_this_crate, is_server_is_false_under_test, a_tick_is_not_run_until_invoked | Milestone one. init, start, stop, status, reset-password, backup; Setup password; no default Password. Design risks proven: page location, tick gating. |
+| Home | spike | yes | Shell: login, Menu, Settings, Log, Console | built_pages_point_at_files_in_this_crate, is_server_is_false_under_test, a_tick_is_not_run_until_invoked, no_website_may_read_an_api_answer, the_console_origin_is_not_granted_either | Milestone one. init, start, stop, status, reset-password, backup; Setup password; no default Password. Proven so far: pages resolve from the app crate; a server-only tick does not run under test; CORS is closed. Login, init and the detached Host are not built yet. |
 | Identity | absent | yes | Generated Identity values | — | Milestone one. Smallest Capability; proves one Request three ways. |
 | LLM | absent | yes | /v1 chat completions + Anthropic messages, streaming, tools | — | Milestone one. LLM Key always required. No Levels, no failover list, no Responses shape. |
 | LLM: Levels | absent | no | endpoint/model:level; per-Model declared Levels | — | Later. Levels are set on the Model, never discovered from the Endpoint. |

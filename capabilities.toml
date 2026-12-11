@@ -10,8 +10,14 @@ crate_path = "crates/qgateway"
 surface = "Shell: login, Menu, Settings, Log, Console"
 state = "spike"
 milestone = true
-tests = ["built_pages_point_at_files_in_this_crate", "is_server_is_false_under_test", "a_tick_is_not_run_until_invoked"]
-note = "Milestone one. init, start, stop, status, reset-password, backup; Setup password; no default Password. Design risks proven: page location, tick gating."
+tests = [
+    "built_pages_point_at_files_in_this_crate",
+    "is_server_is_false_under_test",
+    "a_tick_is_not_run_until_invoked",
+    "no_website_may_read_an_api_answer",
+    "the_console_origin_is_not_granted_either",
+]
+note = "Milestone one. init, start, stop, status, reset-password, backup; Setup password; no default Password. Proven so far: pages resolve from the app crate; a server-only tick does not run under test; CORS is closed. Login, init and the detached Host are not built yet."
 owner_commit = ""
 
 [[capability]]
