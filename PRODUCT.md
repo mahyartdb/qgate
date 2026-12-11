@@ -1,158 +1,127 @@
-# Qgate — product
+# Qgateway — product
 
-What Qgate is for, what it will do, and what it will not do. The language is in [GLOSSARY.md](GLOSSARY.md), the construction in [DESIGN.md](DESIGN.md).
+What Qgateway is for, what it does first, and what it does not do. The language is in [GLOSSARY.md](GLOSSARY.md), the construction in [DESIGN.md](DESIGN.md), the rules for building it in [AGENTS.md](AGENTS.md), and the state of every Capability in [docs/matrix.md](docs/matrix.md).
 
 ## One sentence
 
-Qgate is one local host that holds many small, unrelated developer Tools and Services, offers every one of them the same way to four callers — you in the window, you in a terminal, a program over a local API, and an AI agent over MCP — and exists so that other applications can be built on it instead of rebuilding its parts.
+Qgateway is one program on your own machine that owns the things several of your programs would otherwise each rebuild — mail on your domains, a way out to the internet, a local address for model requests, made-up identities — and offers them to any program on this machine.
 
 ## Why
 
-As you described it:
+Every new project of yours rebuilds the same blocks. Two of them carried byte-identical copies of a mail worker, a proxy bridge, and a list of identities to paste into a signup form, and two independent reimplementations of proxy supervision and a mail control plane. Those copies drift.
 
-- You want to add and remove parts whenever you like, without the rest of the app caring.
-- Two unrelated tools should sit in one app and each be fully usable on its own.
-- It should be easy to change a tool, and easy to connect one tool to another.
-- Everything should have an exposed API.
-- That API should be reachable over MCP and from the command line.
-
-And then, the reason it became a foundation rather than a toolbox:
-
-- Every new project of yours rebuilds the same blocks. Two of them — an account-automation gateway and a model gateway — carry **byte-identical copies** of a mail Worker, a browser signup generator, and a captcha minter, plus two independent reimplementations of relay deployment, proxy supervision, a loopback proxy bridge, and a mail control plane.
-- Those copies drift. The two projects' relay registries are not compatible on disk, their mail deployers differ (one shells out to `wrangler`, one calls the Cloudflare REST API), and each added a capability the other lacks.
-- You want one place that holds the blocks, so the next project adds only what is new.
-
-Today those needs are met by separate websites, one-off scripts, single-purpose command line programs, and per-project copies of the same plumbing. None of them is in one place, none is reachable by an agent, and adding one usually means starting another project or editing a monolith.
+You want one place that holds the blocks, so the next project adds only what is new.
 
 ## Who it is for
 
-One person: you. You write the tools, you use them, and your programs and agent call them.
+One person: you. You write the programs that use it, and you use them.
 
-That single fact removes a lot of work, and the product deliberately does not carry it: no accounts, no sign-in, no sharing, no marketplace for other people's tools, no update service.
+That single fact removes work the product deliberately does not carry: no accounts beyond the Owner's login, no sharing, no marketplace, no hosted update service (`qgateway update` reads GitHub releases when you run it), no telemetry.
 
-It also settles the access question. A **Module** that reaches the host can read every mailbox, use every Exit, and register every Provider. There are no grants and no consent prompts: this is a private application for an individual, and installing something malicious is the installer's problem. What Qgate does keep, because it costs nothing and is not a gate, is a plain-text record of what each Module called and when, in a file you can read.
+## The three ways in
+
+| Way | Who uses it | What it answers |
+|-----|-------------|-----------------|
+| **The Interface** | a Client, with no Key by default; the Console, with the Owner's login | Qgateway's own Requests, under `/api` |
+| **The LLM address** | a program that may hold an LLM Key | model requests in the provider's own shape, under `/v1` |
+| **The terminal** | you | Commands, and the Lifecycle commands |
+
+One rule ties the Capabilities together: **every Request is offered through the Interface and as a Command.** A Capability that works in the browser but not from a program is a defect. Model requests keep the provider's shape and are not Commands. The Shell's pages are the Owner's alone.
+
+One rule bounds the product: **Qgateway owns the shared blocks and their state. A Program owns its own work.** Qgateway does not start a Program, read its files, parse its output, or know what it is for.
 
 ## The jobs
 
 | # | Job | Who |
 |---|-----|-----|
-| J1 | Run a tool by hand | you, in the window |
-| J2 | Run the same tool from a terminal or script, and pipe tools together | you, in a shell |
-| J3 | Let an agent list and call the same tools | your agent, over MCP |
-| J4 | Pass one tool's result into another | you, in the window |
-| J5 | Add or remove a tool without touching anything else | you, in the editor |
-| J6 | Get a generated identity — an alias, a name, a password — for one signup | a Module, over the local API |
-| J7 | Read the mail that arrived for one alias, and pull the verification code or link out of it | a Module, over the local API |
-| J8 | Get a local proxy URL for one Exit, so a browser profile or an HTTP client leaves from another address | a Module, over the local API |
-| J9 | Register a model Provider and reach it through the host's `/v1` surface | a Module, over the local API |
-| J10 | Onboard a domain, deploy the mail Worker, and switch domains on and off | you, in the window |
+| J1 | Get a name, a username and a password for one signup | a Client, over the Interface |
+| J2 | Get an Address and read the Email that arrives for it, with the code or link already pulled out | a Client, over the Interface |
+| J3 | Get the Proxy address of a Proxy, so a browser profile or a program leaves from another address | a Client, over the Interface |
+| J4 | Send a model request to the LLM address and get an answer from any Endpoint | a program on this machine; it may send an LLM Key |
+| J5 | Add, disable or remove a Domain, a Proxy, a Subscription or an Endpoint | you in the Console, or a Client over the Interface |
+| J6 | See what was asked, by which Client, and how it ended | you, in the browser |
+| J7 | Start, stop, restart and check the Host | you, in the terminal |
+| J8 | Run any Request by hand and see its Result | you, in the Console |
 
-One rule ties the jobs together: **every tool is offered to every caller** — until you Disable it, a later item. A tool that works in the window but not from the command line is a defect, not a design choice.
+## Milestone one
 
-One rule bounds the foundation: **Qgate owns the shared plumbing and its state; a Module owns its own work.** Qgate does not start a Module, read its files, parse its output, or know what it is for.
+The first point where Qgateway is useful to you:
 
-## v1: the smallest version that does all ten jobs
+- **Home.** `qgateway init` once, then `qgateway start` in the background. Log in with the Setup password. Set your own Password. Settings, the Log, and the Console. A one-line installer for Windows, Linux and macOS.
+- **Identity.** J1. Identity is first because it is the smallest Capability: it proves that one Request is declared once and offered three ways before the LLM has code.
+- **LLM.** J4 for chat completions and Anthropic messages, with streaming and tools. An LLM Key is required for every request to the LLM address, including from programs on this machine. Keys can be limited by Model, have an expiry, and be Disabled. Each Model name resolves to exactly one Endpoint; there is no failover list. No Levels, no Responses shape.
 
-- **Tools, all pure.** `json` (format, minify, validate), `passgen` (generate), `namegen` (first name, last name, full name, username), `mail` (alias, extract, parse), `egress` (parse, url, sidecar-config). They are unrelated on purpose, so that nothing accidental grows between them.
-- **Services, all stateful.** `mailbox` (domain add, domain list, domain toggle, domain remove, worker deploy, inbox, message, message delete) and `egress` (exit add, exit list, exit remove, exit url). `router` is the third Service and is deferred with the stage that needs it.
-- **One window.** Opened by `qgate` or `qgate gui`. A sidebar listing Tools and Services by **Section**, a **Form** for the open one (a control per **Parameter**, Run, a result area with Copy and "Send to…").
-- **Command line.** `qgate <tool> <operation> [-- <name> <value>…]`, with the Main input from a pipe; `qgate list`; `qgate help <tool> [<operation>]`. Every Operation and Call gets all of this from its Parameters with no per-Operation code.
-- **The host.** `qgate serve` binds `127.0.0.1:8765` and offers every Operation and Call as JSON over HTTP. It owns the Cloudflare token, the Domains, the Exits, and the sidecar processes.
-- **MCP.** One server over stdio that exposes every Operation as a tool. Calls are not exposed: you said MCP comes last, and a Service can change your Cloudflare account.
-- **Hand-off.** The "Send to…" menu in the window, and ordinary pipes in the terminal. Text results only.
-- **Add, change, and remove by rebuilding.** Adding a Tool is an edit and a recompile; changing one is editing its crate; removing one deletes it. Sections come and go with the Tools that name them.
+**Spiked, not shipped.** One Proxy from one WireGuard file, served by Mihomo on `127.0.0.1`, started and stopped with the Host. It proves Dependency install, supervision, the loopback bind and the Proxy address. J3 stays later; the spike decides its shape. Its numbers go in the matrix.
 
-## Later, in the order worth taking them
+Everything else is later. Its state is tracked in [docs/matrix.md](docs/matrix.md), the plan of record. A row moves only when the test that proves it is named.
 
-1. **Router.** The host's `/v1` surface: register a Provider, list models, forward a chat completion. Dialect translation stays with the Module that needs it.
-2. **Disable without rebuilding.** A Settings screen and `qgate tools disable|enable <tool>`.
-3. **More Kinds.** Structured data and raw bytes, added with the first Tool that needs either.
-4. **Panels.** A custom screen for a Tool or Service whose Form is not enough (a diff, a tree, an inbox list).
-5. **Relay deploy.** The Service that deploys a Relay to a hosting platform and registers it as an Exit.
-6. **More Tools and Services.**
-7. **Remembering between runs.** Each Tool's Parameter values, restored when Qgate reopens. Never a Sensitive Result.
-8. **MCP over HTTP**, served by the host, so one agent session can reach the open window. MCP exposing Calls, per Module, once you want it.
-9. **A sandboxed Tool kind** (WebAssembly), only if a Tool ever has to be added without recompiling.
-10. **`schema` on the command line.** Each Operation's and Call's Parameters as JSON Schema, for scripts — the word is reserved from day one.
+## Later, tracked in the matrix
+
+Listed so that nobody thinks they were forgotten. The matrix says which are built, which are spiked, and what remains.
+
+- **Mailbox.** Domains, the Mail Worker, Addresses, Email, code and link extraction. J2.
+- **Proxies.** Share links, WireGuard files, proxy URLs, Subscriptions, Psiphon, WARP, Checks. J3.
+- **LLM, the rest.** Levels, a failover list, the Responses shape, Endpoints that refresh their own tokens.
+- **Relays.** Cloudflare, Vercel, Netlify, with an Allowlist and a Relay secret. A Relay is a program you deploy to your own hosting account. Those platforms' terms forbid proxying; the Relays page says so before each deploy, and the decision is yours.
+- **OpenVPN** files.
+- **Chains**: two Proxies in order.
+- **A switch** that requires a Key from Clients on this machine too.
+- **`qgateway update`.**
+- **Public crates.** Not before a second Application has used one for a month.
 
 ## Not doing
 
-- **Loading native compiled plugins at run time.** Rust has no stable ABI across compiler versions, so a native plugin breaks on the next toolchain update [D1 in DESIGN.md]; the WebAssembly kind in "Later" is a different, sandboxed thing and stays possible.
-- **Loading a Module's code into the host, ever.** A Module is a separate program that calls the local API. Nothing Qgate runs is code a person dropped in a folder, so there is no path from configuration to executing someone else's code. The two model gateways that do load plugins learned this in public: one restricts its plugin list to a hard-coded entry with the comment "Only preset stdio plugins may spawn. No user-defined commands (RCE prevention)", and carries nineteen published security advisories.
-- **Other people's tools, or a marketplace.** Every Tool and Service is written by you, so nothing reviews what one does. The effect-free rule for Tools is enforced by review and by the dependency allow-list test in C8, not by a sandbox.
-- **A visual editor for connecting tools, or saved pipelines.** Hand-off is one step at a time; scripts chain things today.
-- **Operations with side effects.** No Operation writes files, touches the network, or the clipboard. Everything that does is a Service Call, which the Fronts can tell apart from an Operation by its declared Effects.
-- **Acting as an MCP client, or MCP resources, prompts, and sampling.** Qgate is a server of tools.
-- **Translating between model dialects.** The Router lists and forwards. A Module that needs Anthropic-shaped or Gemini-shaped translation brings its own.
-- **Accounts, sync, automatic updates, telemetry.**
+- **Network mode.** Qgateway answers only this machine, and so does every Dependency. Qgateway writes each Dependency's configuration with its bind set to `127.0.0.1`, and leaves Unready one that cannot be bound that way. Reach Qgateway from elsewhere with a tunnel you run yourself.
+- **Loading or supervising anyone's code.** Qgateway starts two things: itself and its Dependencies. It never loads, links, starts or supervises a Program, and nothing in its configuration names a Program to run. The model gateways that load plugins paid for it: 9router's public advisory list includes unauthenticated remote code execution.
+- **Acting as an MCP client or server.**
+- **Keeping what a Program should keep.** A Generated Identity is a Value. An Address is made on Request and not kept: Mailbox accepts mail for any Address at an Enabled Domain, and a Program reads Email by the Address string it kept. A Program that wants to remember either stores it itself. A Credential is shown once and can be replaced: saving a new one for the same service overwrites the old.
+- **Accounts, sync, telemetry.**
 - **Phone, web, languages other than English.**
 
-## What "done" means for v1
+## Day one
+
+What you need on the first day, and where the answer lives:
+
+| Question | Answer |
+|----------|--------|
+| Where is my data? | In the Data folder: the database, the Log, the Backups, the downloaded Dependencies. Nothing is written anywhere else. |
+| The port is taken | `qgateway start` says which port, who holds it if it can tell, and how to choose another. |
+| How does a program find Qgateway? | The Qgateway address is `http://127.0.0.1:<port>`. `qgateway status` prints it. |
+| I lost the Password | `qgateway reset-password` on this machine sets a new Setup password. It needs the terminal, which is the point. |
+| A Credential is wrong | Save a new one on the same page. It replaces the old. A Domain or Endpoint that depends on it turns Unready until you do. |
+| How do I get an LLM Key? | On the LLM page. Shown once. A program uses it until it expires or you switch it off. |
+| How do I back up? | A Backup is written before every migration and whenever you ask. Copy the Data folder to keep your own. |
+| How do I uninstall? | Stop the Host and delete the Data folder and the binary. Qgateway writes nothing outside them. |
+| Windows warns about an unknown publisher | The release is not signed yet. The installer prints the checksum to compare with the one on the release page. |
+
+## What "done" means
 
 | # | Check | How it is proven |
 |---|-------|------------------|
-| C1 | Adding a Tool touches exactly two existing places: the workspace member list and the composition root | by inspection, each time |
-| C2 | Removing a Tool is deleting its crate and those two lines, and everything else still builds and passes | done once, with a throwaway Tool |
-| C3 | An Operation that needs no Entropy returns the same Result for the same arguments through the command line, the local API, MCP, and the window; one that needs it does so given the same Entropy | automated for command line, local API and MCP; a headless window test for the fourth |
-| C4 | For a text Result, `qgate a … \| qgate b …` and a Hand-off from a to b in the window give the same Result value, when a's Result carries no trailing newline; a pipe does not carry the Sensitive mark | automated |
-| C5 | An agent you really use lists and calls the tools | by hand, in OpenCode first, then one more client |
-| C6 | Every screen has a headless snapshot in light and dark, opened and looked at | by hand, on each UI change |
-| C7 | The MCP server writes nothing to stdout except protocol messages; the host writes nothing to its port except JSON | automated |
-| C8 | No Operation in the build touches a file, the network, the clipboard, the clock, or randomness of its own | by inspection in review, backed by the dependency allow-list test, which now also fails on an Operation that declares Effects |
-| C9 | A Service Call that fails leaves no half-applied state: a domain onboarded in the Cloudflare account but absent from the local registry is detected and reported, not silently believed | automated against a fake Cloudflare |
-| C10 | Two Modules polling two different aliases at the same time each get only their own mail | automated against a fake D1 |
-| C11 | With the port taken, `qgate serve` says which port, why it failed, and what to run instead | automated, and read by hand |
+| C1 | A Request is declared once. Each one appears as an Interface route and as a Command with the same input. | one test per Capability, listing the registry |
+| C2 | The same Request with the same input gives the same Result shape, and the same Failure, through the Interface, the Console and the Command. Values differ by definition. | one test sends it three ways |
+| C3 | Every route runs the Guard. `Host` must be `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>`. A present `Origin` must be the Console's; `Origin: null` is refused. A request with no `Origin` is accepted and never carries a session. No route changes State on GET. No CORS header is sent for any other origin. | automated, per route |
+| C4 | A canary put in the Password, in every LLM Key and in every Credential appears in no answer, no Log row, no log line and no Backup. Stored secrets are hashed, never readable. automated |
+| C5 | Every Dependency listener binds `127.0.0.1` and nothing else | automated, after each start |
+| C6 | Every matrix row marked milestone-one is `tested-live`, with the test named. `tested-live` means the named test passes on Windows, Linux and macOS. | the matrix |
+| C7 | The installer asks for a folder, prints where it installed, and puts `qgateway` on the PATH | by hand, on each of the three systems; not run in CI |
+| C8 | No State changes on GET. A login refuses after a fixed number of failures. The session cookie is `HttpOnly` and `SameSite=Strict`, and dies when the Password changes. | automated |
+| C9 | An Endpoint is called only at its Base URL: no redirect is followed and a Credential never reaches another host. | automated |
+| C10 | Email HTML renders with no script, no form and no remote image | automated |
+| C11 | A Backup is written before every migration. A Host whose Version cannot read the database refuses to start and names the Backup. | automated |
+| C12 | `qgateway update` verifies the release checksum before replacing the binary. A Proxy's configuration is written only inside its own folder. | automated |
 
-## Connecting your agents
+C3, C5 and C8 hold in milestone one. The others hold from the milestone that builds what they check.
 
-All four take the same command. `qgate` must be on `PATH` — `cargo install --path crates/qgate` puts it there — or give the full path. Checked against each vendor's documentation on 2026-11-28.
+## What came before, and what Qgateway takes from it
 
-**OpenCode** — `opencode.json` or `opencode.jsonc`:
+| System | What it does | Qgateway takes | Qgateway leaves |
+|--------|--------------|----------------|-----------------|
+| AutoZcoder | A model gateway with signup automation, a Cloudflare mail worker, a proxy pool, Psiphon and Surfshark | the Mail Worker shape, Psiphon supervision, the OpenAI and Anthropic shapes | signup automation, its workflows, its environment contract |
+| ManyProxy | A library of proxy configurations served on local addresses | one engine, one listener per Proxy, Subscriptions, Checks, the words for a bad import | the desktop window, its own engine management |
+| cfrelay | Cloudflare relays with an allowlist and a secret | the Relay rules: Allowlist, constant-time secret, redirects returned not followed | the interactive menu |
+| Polygate | A local gateway that rotates exits | per-Endpoint Exit routing, Model names | exit rotation as a default; Polygate answers localhost without a Key, and so does Qgateway |
+| 9router | A gateway that converts request shapes | the conversion table; a Level in the Model's name, written `model(high)` there and `model:high` here | plugins, token savers, combos |
+| FreeRail | Inbox providers and code extraction | ranked candidates for a code | third-party inbox providers |
 
-```json
-{ "mcp": { "servers": { "qgate": { "type": "local", "command": ["qgate", "mcp"] } } } }
-```
-
-OpenCode exposes each tool as `qgate_<tool>_<operation>`; its documented rule replaces every character other than letters, numbers, `_`, and `-` with `_` (how a client presents the name is still on DESIGN §10's unverified list).
-
-**Claude Code**:
-
-```sh
-claude mcp add qgate -- qgate mcp
-```
-
-This registers at `local` scope, private to the current project. Add `--scope user` to use it in every project.
-
-**Cursor** — `~/.cursor/mcp.json` or `.cursor/mcp.json` in the project:
-
-```json
-{ "mcpServers": { "qgate": { "command": "qgate", "args": ["mcp"] } } }
-```
-
-**Claude Desktop** — `%APPDATA%\Claude\claude_desktop_config.json`:
-
-```json
-{ "mcpServers": { "qgate": { "command": "qgate", "args": ["mcp"] } } }
-```
-
-## What came before, and what Qgate takes from it
-
-| System | What it does | Qgate takes | Qgate leaves |
-|--------|--------------|-------------|--------------|
-| DevToys 2 | One extension serves the window and a separate command line program | one definition, several fronts | the separate executable; piping is reported to misbehave when input is not a terminal, so Qgate tests pipes from day one |
-| Raycast | The window's commands are also an MCP server | MCP is a projection of the same list, with fewer powers | its HTTP transport and per-app tokens |
-| Alfred | "Universal Actions" list only the actions that accept the selected kind of thing | the Hand-off menu is filtered by Kind | the workflow editor |
-| PowerToys | Its runner holds a hard-coded list of modules, and adding one touches several files | enable and disable at run time (later) | the scattered list |
-| Tauri | Plugins are registered by hand, in process, and every command is denied until granted | explicit registration | the per-command grant prompt: a private app for one person does not need it |
-| Unix filters | Bytes in, bytes out, an exit status, and the shell does the connecting | the command line's whole contract | — |
-| Zed, Lapce | Extensions run in a WebAssembly sandbox | nothing yet | the sandbox, until a Tool needs it |
-| FreeLLMAPI | 87 free model providers behind one `/v1`, with a bandit picking the winner | one process serving API and UI on one port; a registry that is a literal list with one line per entry; an explicit JSON 404 on unknown `/v1` paths so SDKs never parse HTML; streaming paths excluded from compression by mount order | bandit scoring, quota and cooldown engines, token budgets: LLM-proxy specifics that are dead weight in a general host |
-| 9Router | A routing gateway that translates between model dialects and deploys relays to four hosting platforms | the relay header contract (`x-relay-target`, `x-relay-path`), which three independent codebases already speak; a provider as a data row — base URL, credential, dialect tag — rather than code | dialect translation, TLS interception, OAuth refresh for subscription CLIs, and every path that spawns a command from configuration |
-| cloudflare_temp_email | A full self-hosted temp-mail stack on Workers, D1 and Email Routing | reject-before-write ordering on the inbound path; a `schema_version` row as the migration gate; deletes scoped by alias; a cursor for polling | raw-only storage with lazy parsing, non-unique `message_id`, `limit`/`offset` with a `count(*)` on the first page, the multi-user auth stack, and domains as an environment array |
-| tempe-mail | The smallest project that automates catch-all from code | the proof that onboarding a domain is two API calls | its multi-tenant key model, expiring inboxes, and browser-side code detection |
-| spinupmail | Multi-tenant temp mail with deduplication | `UNIQUE (address, message_id)` as a database constraint rather than a read-then-insert race; bodies capped at ingest | organisations and billing |
-| AutoZcoder, Polygate | Your own two projects: the same four layers built twice | the list of blocks that were built twice, and the loopback proxy bridge that exists because Chromium cannot authenticate to SOCKS5 | their workflows, their process trees, their environment-variable contracts, and their stdout protocols: a Module's internals are its own |
-
-## What Qgate does not take from anywhere
-
-No existing project is a neutral, general-purpose local host that other programs publish into at run time. The two patterns that exist are an application extension host that runs third-party code in its own process (VS Code, Raycast, DevToys), and an API gateway configured by data rather than code (LiteLLM, 9Router's provider rows, FreeLLMAPI's custom platform). Qgate is a third thing: a host that owns shared state and offers it over one local API, where everything built on it is an ordinary program that calls in.
+No existing project is a neutral, local home for these blocks that other programs reach over HTTP. Qgateway is that.

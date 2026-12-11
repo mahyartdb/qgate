@@ -1,100 +1,135 @@
-# qgate rules
+# Qgateway rules
 
-Read [GLOSSARY.md](GLOSSARY.md) for the words, [PRODUCT.md](PRODUCT.md) for the scope, and [DESIGN.md](DESIGN.md) for the construction and the reasons behind it. Use the glossary's words in code, docs, messages, and commit subjects.
+Read [GLOSSARY.md](GLOSSARY.md) for the words, [PRODUCT.md](PRODUCT.md) for the scope, [DESIGN.md](DESIGN.md) for the construction, [docs/adr/](docs/adr/) for decisions that are hard to reverse, and [docs/matrix.md](docs/matrix.md) for what is built. Use the glossary's words in code, docs, messages and commit subjects.
 
-Nothing in the repo existed beyond these four documents when they were written; the first code is now in, and the build order below is the record of how it grew. The layout and rules are the design; follow them when creating more. Each step compiles and passes its own tests before the next begins. Services come after the first Tool works end to end: `qgate-service-mailbox` needs a running host, and a host needs a Front that already serves something.
+The layout and rules below are the design. Follow them when creating more. Each step compiles and passes its gates before the next begins: shell first, then one Capability at a time.
+
+This file merges with the operator-level `~/.config/opencode/AGENTS.md`; the repo file wins on conflict. Everything in that file about delegation, scope, irreversible actions, Git and verification applies here in full and is not repeated. What follows is only what is specific to this project.
+
+## Stack and pins
+
+- **Laravel for Rust, pinned exactly.** `laravel-rust = "=0.3.0"` in `Cargo.lock`, against the 0.2.0 the skeleton carries today. All twenty-one `laravel-rust-*` sub-crates have a 0.3.0 release, verified on crates.io 2026-12-09. Upgrading is one deliberate step with the whole suite green, never a drive-by `cargo update`.
+- **Rust pinned exactly.** `rust-toolchain.toml` names one channel, and the CI check fails if `rustc --version` differs from it. `rust-version` in `Cargo.toml` is a floor, not the pin. The skeleton today carries only `rust-version = "1.99"` and no toolchain file.
+- **Frontend fixed.** Inertia v3, Svelte 5, Effect 4 (schema decoding of Inertia props only), Tailwind 4. Effect is data validation; Tailwind is styling; neither replaces the other. Do not swap one for the other.
+- **SQLite only** for now (`database-sqlite`). No Postgres feature, no Redis.
+- Read the version-matched docs before using an API: `.agents/skills/writing-laravel-rust-apps/scripts/docs-path.sh`, then `<docs>/documentation.md`. Never guess an API from Laravel PHP or from memory of an older version.
 
 ## Layout
 
 ```
-Cargo.toml                  workspace base; Rune's [patch.crates-io] table lives here and only here
-rust-toolchain.toml         the channel Rune's rust-toolchain.toml names at the pinned rev, or newer
+Cargo.toml                  workspace root; pinned versions and shared lints live here and only here
+rust-toolchain.toml         the one compiler
 crates/
-  qgate-core/               the contract and the registry. No UI, no MCP, no HTTP, no argument parsing.
-  qgate-tools/              the composition root: one function for Tools, one for Services, one line each.
-  qgate-tool-<id>/          one crate per Tool: logic and its descriptor only.
-  qgate-service-<id>/       one crate per Service: logic, its descriptor, and its state.
-  qgate-fronts/             the command line, MCP, and the host's local API. Depends on core, rmcp, axum, and tokio. Never on Rune.
-  qgate/                    a library and a binary: argument dispatch, the window, the Shell. The only Rune code. The library target is what its own tests drive.
+  qgateway/                 the application: binary + lib `app`. Shell, login, all pages, the Menu, Effect schemas, wiring in src/app.rs, lifecycle commands, the Host.
+  qgateway-llm/             backend crate: routes, services, migrations, jobs, no pages
+  qgateway-identity/        backend crate: routes, services, migrations, no pages
+  qgateway-mail/            later
+  qgateway-proxy/           later
+  qgateway-relay/           later
 ```
 
-Dependency rules rustc cannot check for you:
+- The application crate owns every Page. A page must exist as a source file under `resources/js/pages/` when Vite builds, because `@inertiajs/vite` globs that directory and `resources/views/app.html` builds the asset path from the page name. A backend crate that ships a page ships nothing.
+- The application crate owns `resources/js/lib/schema.ts` (Effect schemas), `HandleInertiaRequests::share` (the Menu), `src/capabilities.rs` (the one table mapping a Capability to its Page, API prefix and Command word), and the Commands.
+- The application crate owns the `users`, `settings`, `secrets` and `requests_log` tables. No other crate creates or alters them.
 
-- A Tool crate depends on `qgate-core` and its own libraries. Never on `rune`, `rmcp`, `tokio`, `reqwest`, another Tool, a Service, or `qgate-fronts`.
-- A Service crate depends on `qgate-core`, an HTTP client, a process library where it needs one, and its own libraries. Never on `rune`, `rmcp`, another Service, another Tool, or `qgate-fronts`. Code two Services share moves into a plain library crate that both depend on.
-- Tools never call each other, and Services never call each other. Composition between them happens only as a Hand-off. Code two Tools share moves into a plain library crate that both depend on.
-- `qgate-core` depends on nothing from this workspace.
-- Only `crates/qgate` imports `rune` or `rune_kit`. Only `crates/qgate-fronts` imports `rmcp`.
-- The UI thread never runs an Operation or a Call. The window hands it to `rune::task::spawn`, which takes a plain `FnOnce() + Send + 'static` closure (not a future), and collects the answer in `poll`.
+## Dependency rules
 
-## Adding a Tool
+- A backend crate depends on `laravel-rust` (with `default-features = false`, enabling only what it uses) and on its own libraries. Never on another backend crate. When two Capabilities need each other, the application crate supplies the seam: an `Inject<...>` the application binds.
+- `cargo tree -i laravel-rust` must show one copy. Two copies means a lagging crate, and the build is wrong even when it compiles.
 
-1. Create `crates/qgate-tool-<id>` as a library crate.
-2. Declare the Tool (id, name, optional Section, one-line description) and its Operations, marking the Main input and setting `needs_entropy` on any Operation that needs it.
-3. Test every Operation through `qgate-core`'s `call`, the same way a Front calls it: the good path, and the exact Failure message for bad input.
-4. Add the crate to `members` in the root `Cargo.toml`, and one line to `tools()` in `qgate-tools`.
-5. Run every gate below. The contract tests run over the whole list and fail on a duplicate or malformed id.
+## Committed today, in this tree — do not reintroduce
 
-Nothing else changes. If a change makes you edit a second Tool, a front, or the core contract to add an ordinary Tool, stop and re-read DESIGN.md §6 and §3: the list is the only place a Tool is added, and a new Tool has no reason to widen a seam.
+These are verified in the skeleton. They are the defects the specs exist to prevent:
 
-Removing a Tool is the reverse: delete the crate and the two lines.
+- `src/config/cors.rs` is `origins: Allowed::Any`, `methods: Allowed::Any`, `headers: Allowed::Any` on `api/*`. Any website can read a simple GET from the Interface. Replace with the exact-origin allowlist in DESIGN.md §4 before any route beyond `/api/version` exists.
+- `.env` carries `APP_DEBUG=true` and `APP_ENV=local`. `local` disables trusted-host checking. Ship `APP_ENV=production`, `APP_DEBUG=false`.
+- `tests/api.rs` asserts the old `Module` and `calls` vocabulary, and `src/models/module.rs` still carries a `token` column. The glossary word is **Client**; there is no Module table and no token. Rename or delete these with the first feature, in the same change that touches them.
+- The skeleton has no `rust-toolchain.toml` and no `clippy.toml`.
 
-## Adding a Service
+## Adding a Capability
 
-1. Create `crates/qgate-service-<id>` as a library crate.
-2. Declare the Service and its Calls, marking the Main input, `needs_entropy`, and each Call's `effects`. Every Call declares at least one effect; a Call that declares none belongs in a Tool.
-3. Put its state in one file under `%APPDATA%\qgate\`, named after the Service. Read it at construction, write it after every change, and never hold a second copy in memory that can disagree with the file.
-4. Test every Call through `call` against a fake: a fake Cloudflare and a fake D1 for `mailbox`, a fake process for `egress`. A Service test that reaches the network is a broken test.
-5. Add the crate to `members` in the root `Cargo.toml`, and one line to `services()` in `qgate-tools`.
-6. Run every gate below.
+1. Create `crates/qgateway-<capability>` as a library crate. `publish = false` until the matrix says otherwise.
+2. Write its service provider: JSON routes under one `/api/<capability>` prefix, its services, its migrations, its jobs. No pages, no Commands, no schemas, no Menu entries, and no authentication guard.
+3. Add one line registering the provider in the application crate's `src/app.rs`, one row to `src/capabilities.rs`, one page folder under `resources/js/pages/<Capability>/`, and its Effect schemas to `schema.ts`.
+4. Declare every Request once, through the registry. Attach the route and the Command to that declaration; do not hand-write a second path.
+5. Test it three ways in one test: the Interface, the Console, and the Command, with the same input. For a Value, compare shape and Failure, never the value.
+6. Add a row to `capabilities.toml` first, and render `docs/matrix.md` from it. The row's `state` is `absent` until a test exists.
+7. Run every gate below.
 
-A Service must not start to do a Module's work. It does not spawn a Module, read a Module's files, parse a Module's output, or keep a Module's workflow. If a Service needs to know what a Module is doing, the Module tells it through a Call. Re-read DESIGN.md §9 "What a Service is for" before adding a Call that seems to reach outside the plumbing.
+Nothing else changes. If adding a Capability means editing a second Capability's crate, stop and re-read DESIGN.md §2: Capabilities do not depend on each other.
 
-Removing a Service is the reverse: delete the crate and the two lines.
+Removing one is the reverse: delete the crate, the provider line, the registry row, the pages, and the row.
 
-## Changing a Tool or a Service
+A page must never be reachable in the browser while its Request is absent from the Interface, or the reverse. The boot check asserts every page exists and every Command path is in `route:list`.
 
-Change the crate. The contract and parity tests then tell you what broke: a renamed Operation or Call, or a changed Parameter, fails every caller of the old shape.
+## Changing a Capability
 
-- A Tool's, Service's, Operation's or Call's id is public: the command line takes it, the local API takes it in the path, and an agent sees `<tool>_<operation>`. Renaming one breaks scripts and agent configs that used the old name. Change behaviour freely; rename deliberately.
-- Adding a Parameter with a default, or adding an Operation or Call, breaks nobody; adding one without a default breaks every caller that omits it.
-- Removing a Parameter, or changing a Parameter's type, is a rename in effect. It breaks every caller.
-- Adding an effect to a Call that had none turns a Tool into a Service. That is a different thing, and the registry rejects it; move the code rather than adding the flag.
+- A Request name is public. Commands take it, the Interface takes it in the path, and the Log writes it. Renaming one breaks Programs that call it. Change behaviour freely; rename deliberately.
+- Adding a field with a default breaks nobody. Adding one without a default breaks every caller that omits it.
+- A Model's name is `<endpoint-name>/<model>` with an optional `:<level>`. Levels below are set on the Model; never discovered.
 
 ## Naming
 
-- Tool and Service id: a kebab-case noun matching `[a-z][a-z0-9-]*`. Operation and Call: a kebab-case verb with the same pattern. Full id `<tool>.<operation>`. The agent sees `<tool>_<operation>`: Qgate's own rewrite joins with `_`, and the registry additionally rejects two full ids whose `[a-z0-9]`-only projections are equal — stricter than the flattest documented rewrite, as headroom against undocumented ones.
-- An Operation is a verb; what varies is a Parameter. `hash.digest` with an `algorithm` Parameter, not `hash.sha256`.
-- The registry rejects, at startup: duplicate ids, ids outside the pattern, ids that collide after the agent-facing rewrite, the command line's reserved words (`gui`, `serve`, `mcp`, `list`, `help`, `schema`), any Parameter named `entropy`, which is reserved for supplied Entropy, an Operation that declares effects, a Call that declares none, and an effect name outside `net`, `fs`, `proc`, `clock`.
+- Capability id: a kebab-case noun matching `[a-z][a-z0-9-]*`. Request: a kebab-case verb with the same pattern. Full id `<capability>.<request>`.
+- An Endpoint name is `[a-z0-9][a-z0-9_-]*`, unique, fixed at creation. It must exist. The rest of the name is the Model, verbatim.
+- A trailing `:<level>` counts as a Level only when the word is one of `none, minimal, low, medium, high, xhigh, max` **and** the Model declares that Level. Otherwise it stays part of the Model's name, so `ollama/llama3:8b` names a model and `openai/gpt-5:high` names a Level.
+- Reserved first words on the terminal, plus every framework command (`serve`, `list`, `help`, `route:list`, `key:generate`, `migrate`, `queue:work`, `schedule:run`, `tinker`, ...), may not be a Capability id or an Endpoint name:
+  `init`, `start`, `stop`, `restart`, `status`, `update`, `reset-password`, `backup`, `deps`, `migrate`, `doctor`.
 - Write each description for two readers at once, a person and a model: what it does, what the input must look like, what comes back. No marketing.
-- Element keys in the window are prefixed with the Tool or Service id (`json/input`, `json/run`, `json/output`, `json/hand-off`, `json/param/<name>`). Keys address elements in scripts, tests, and accessibility ids, so two entries must never share one.
+- Element keys in Pages are prefixed with the Capability id (`llm/input`, `llm/run`, `llm/result`). Keys address elements in scripts and tests, so two Capabilities must never share one.
 
 ## The contract
 
-- An Operation is a synchronous function from values to values. It reads no files, makes no requests, touches no clipboard, and reads no clock. It never draws randomness of its own: one that needs any declares `needs_entropy`, and `call` supplies it as an `entropy` argument the Front provides.
-- A Call is the same shape with declared `effects`. The declaration is what the Fronts read and what review checks; nothing enforces it at run time. A Call that reads the clock, waits, or retries declares `clock` or `net` as it needs them, and a Call's error messages name the thing that failed at the caller's level.
-- An Operation or Call returns a Result or a Failure. It never panics on user input and never does input or output. `call` catches a panicking one and returns an Internal error instead of letting it kill the process — which requires `panic = "abort"` to stay unset in every profile. Usage errors come from `call` and the registry; neither an Operation nor a Call raises one itself.
-- Everything a Tool or Service hands to `qgate-core` is `Send + Sync + 'static`; the served rmcp handler, the host's HTTP workers, a shared registry, and `rune::task::spawn` all force it.
-- Mark a Result `sensitive` when it must not be stored. A Hand-off in the window carries the mark forward; a pipe carries only the value. A Service that writes must never write a Sensitive value to its state file or to the call log.
-- `stdout` carries only the result (command line), protocol messages (MCP), or the one listening line (`serve`). Diagnostics go to `stderr`. A stray `println!` in any path breaks pipes, agents, and clients.
+- A Request is one ask. It is declared once and reached through the Interface, the Console and a Command. A Command is an HTTP client of the running Host: no other process opens the database.
+- `qgateway init`, `start`, `stop`, `restart`, `status`, `update`, `reset-password` and `backup` are Lifecycle commands. They run without the Host and are the only commands allowed to touch the database directly.
+- A Request returns a Result or a Failure. It never panics on input. An Error (unreadable request, not allowed, Qgateway's own fault) is a different kind and is never written as a Failure.
+- Exit status: `0` Result or clean Lifecycle command, `1` Failure, `2` Error the caller can fix, `3` Error in Qgateway itself.
+- Stdout carries only the Result (Command) or protocol data. Diagnostics go to stderr. A stray print in a request path breaks pipes and the Console.
+- Stdout is clean: only the Result, and only `init`/`start` may print the address and the Setup password.
 
-## Working with Rune and rmcp
+## The Host
 
-- Both are pinned and both move fast. Read the API at the pinned rev, never from memory or from another framework. An API name you have not seen in the source at the pinned rev does not exist.
-- Rune: every Rune line in the root manifest names one URL and one rev. Bump them together against Rune's own root `Cargo.toml`, then run `rune check`.
-- rmcp: releases are frequent and breaking. It sits behind the adapter in `qgate-fronts`; change nothing outside that file when bumping it, and run the parity tests.
-- On Windows `rune dev` restarts on change rather than patching live. Do not design around live patching.
-- `tooling` is Rune's own cargo feature (its `hot` feature enables the same parsing). It is what makes a release build accept `--snap`, `--tree`, `--list-scenes`, and `--script`; debug builds always do. The binary enables it, so headless checks work on a release build.
-- Rune's flag parser consumes its own flags (`--snap`, `--scene`, `--at`, `--scale`, `--theme`, `--size`, `--help`), exits on one that is missing its value, and hands every other word — unknown `--words` included — to the app as `rune::extra_args()`; it runs inside `rune::run`, `App::run`, the `run_windows*` entry points, and the first call to `rune::extra_args()`. The `mcp`, `serve`, and command line fronts never call any of those, which is why they live in `qgate-fronts` with no Rune dependency; the binary dispatches on its first argument before touching Rune. Qgate's parameters are still bare `name value` pairs after `--`, derived from the Parameters with no per-Operation aliases, so the four fronts share one grammar and no Parameter can be mistaken for a Rune flag on the window path. Only the window front reads `rune::extra_args()`.
+- `qgateway` binds `127.0.0.1` only, from `SERVER_HOST` in `.env`. It never binds another interface, and every Dependency is generated with its bind spelled out and forced to `127.0.0.1`. A Dependency that cannot be forced is left Unready.
+- `qgateway init` runs once, in the foreground, and is the only place a Setup password is printed. `qgateway start` detaches, prints the address and how to stop, and prints no secret. `qgateway stop` asks the Host over a loopback-only control route with the control token from the Data folder; termination is the fallback and is said out loud.
+- `qgateway start` sets `APP_BASE_PATH` to the executable's own folder and changes to it before booting. `APP_BASE_PATH` cannot live in `.env`.
+- The Host boots locked. It serves the login page and static files until the Owner logs in, which unwraps the data key. Dependencies and Jobs start only after unlock.
+- `boot` must not start anything. It runs once per process before the first request or command, on the calling thread, so a process started there is started by every process that boots, and a slow `boot` stalls that process. Side effects live in a server-only tick: `.when(|host| host.is_server())`. The queue worker `start` launches is `Host::Worker`, so it builds no Supervisor; a one-off command is `Host::Command` or no host at all. The queue worker is a child of `start`, not of `serve`.
+- `boot` checks run there are limited to validation. Work that binds a port, spawns a process or writes files belongs to the tick.
+- One Host owns the database at a time. A Command that meets a running Host talks to it; it never opens the database beside it.
+- Nothing is written to the port but JSON on `/api` and `/v1` error paths. An HTML error page from a framework default is a defect.
+- The Log records Owner actions and Interface Requests. The LLM keeps its own traffic table with retention. Neither stores a prompt, an answer, or a secret.
 
-## The host
+## Settings and secrets
 
-- `qgate serve` binds `127.0.0.1:8765` by default and never a non-loopback address. Every failure to bind prints the port, the likely cause, and the remedies; read DESIGN.md §9 "Port policy" before changing that message.
-- The host writes `%APPDATA%\qgate\serve.json` (`port`, `pid`, `started_at`, `version`) before it serves the first request. A Module reads that file to find the port; a stale file names a dead pid.
-- The host writes nothing to its port but JSON, including on an unknown path. An HTML error page from a framework default is a defect.
-- The host logs every Call to `%APPDATA%\qgate\call.log`: timestamp, the `X-Qgate-Module` header, the full id, and the Result's Kind. Never a Sensitive value. The log is a record, not a gate: there are no grants and no prompts, by decision.
-- The host owns the Services' credentials. A Service reads its token from `%APPDATA%\qgate\config.env` using the names Cloudflare's own tools use (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`), so the file works with `wrangler` and `cf` too.
-- One host owns the state at a time. The window asks the host for a Service; it never runs a Service in its own process.
+- `.env` holds boot settings only: `APP_KEY`, `APP_ENV=production`, `APP_DEBUG=false`, `SERVER_HOST`, `SERVER_PORT`, `DATABASE_URL`, `LOG`, `APP_CIPHER=AES-256-GCM`. It is written by `init`, `0600`. The Settings page never rewrites it and never rewrites `APP_KEY`.
+- Every editable Setting lives in the `settings` table and is read fresh on each use. A service that captured a secret at first resolve lies in the UI: it says saved while sending the old value.
+- A Setting about the whole Host may need a restart to apply. Say so on its page.
+- Secrets are sealed with a random data key, wrapped by the Owner's Password (Argon2id). The Password hashes with bcrypt via the framework; the unwrap uses the derived key. Rotating `APP_KEY` makes sealed Credentials unreadable: treat that as a first-class error with a recovery path, never a silent empty value.
+- Decrypt failure is a Failure the Owner can act on. Never return an empty Credential because decryption failed.
+- The mihomo config file is plaintext credentials. It is generated in a `0700` directory, `0600`, with binds hardcoded. DESIGN.md §6 states this exception; do not pretend otherwise.
+- A Credential is shown once when saved and can be replaced. Show at most its last four characters afterward.
+- Dependency config is generated from a typed struct. Never merge a subscription or a user's `.ovpn` into it: whitelist `tun`, `dns`, `listen`, `external-controller`, `secret`, `skip-cert-verify` and bind keys are Qgateway's to set or to refuse, not the file's.
+
+## Migrations
+
+- Migrations are forward-only. Never edit or rename one that has run anywhere; write a new forward one.
+- Every filename is `<crate>_<4-digit>_<verb>_<noun>.sql`, e.g. `llm_0001_create_endpoints.sql`. The migrations table is keyed on the bare filename: two crates shipping `0001_create.sql` means the second never runs, silently, forever.
+- Package migrations run together with the application's in filename order. Provider order does not order them; timestamps do.
+- The application crate owns `users`, `settings`, `secrets` and `requests_log`. No other crate creates or alters them, and no crate takes a foreign key into another crate's table. Store a soft id and check it in code.
+- A Backup is copied before any migration runs. A Host whose Version cannot read the database refuses to start and names the Backup to restore.
+- A crate's tests run its own migrations against a temporary database. They never import the application crate.
+
+## Working with the framework
+
+- Read the API at the pinned version, never from memory. `laravel-rust` ships breaking releases weekly; treat the pin as the only truth and the upgrade guide as a step, not a drive-by.
+- `laravel-rust` is the one hard pin. Every sub-crate resolves to `=0.3.0`; `cargo tree -i laravel-rust` must show one copy, and CI fails otherwise.
+- Packages cannot register authentication guards. Only the application registers `with_auth`. A backend crate exposes services and routes; it never implies a guard exists.
+- A package enables only the `laravel-rust` features it uses, with `default-features = false`. One crate taking defaults forces Inertia and MiniJinja onto every consumer, silently.
+- The Interface guard (DESIGN.md §4) runs in middleware owned by the application crate. A backend crate registers routes; it does not choose its own access rules.
+- `Process::start` children die when the handle drops or the request ends, and time out at 60 seconds by default. Supervision belongs to a server-only tick holding the handle, or to a long-running command. Never await `wait()` inside a tick.
+- `boot` runs once per process before the first request or command, on the calling thread. A process started there is started by every process that boots, and a slow `boot` stalls that process. Side effects belong in a server-only tick gated with `when(|host| host.is_server())`.
+- On Windows there is no signal to send a detached Host. `stop` uses the loopback control route. Windows-only behaviour goes in `#[cfg(windows)]` and is tested, not assumed.
+- The `build-dir` in `.cargo/config.toml` is a shared cache. Release builds must not read it: a poisoned artifact from a same-user process would ship. Clean per-job builds for releases.
 
 ## Gates
 
@@ -104,39 +139,50 @@ Run all of these before calling anything done:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+npm run types:check
+npm run check
+npm run build
 ```
+
+And `cargo tree -i laravel-rust` must show one version. Report anything you did not run.
 
 The tests that matter most, and where they live:
 
-- **Contract tests** (`qgate-tools/tests`): every id is unique and well-formed; every Operation and Call runs with minimal valid input — Parameter defaults, an empty Main input, and pinned entropy when one needs it — and the outcome is a Result of the declared Kind or a Failure. The same tests assert the struct's field set equals the descriptor's Parameter set, both directions, that no Operation declares effects, and that every Call declares at least one known effect. The teeth are the id, Kind and effect checks; a Failure is acceptable here because `call` already turns a panic into an Internal error, which the test counts as a failure.
-- **Parity tests** (`qgate-fronts/tests`): the same call through the command line, the local API, and MCP over an in-memory pipe gives the same Result — for one that needs Entropy, with the same entropy supplied to all three — and a pipe equals a Hand-off in value, though a pipe carries no Sensitive mark. The window leg of parity is tested in `crates/qgate` with `App::headless_runtime`, because only that crate can build a window.
-- **Pipes** (`qgate-fronts/tests`): input with and without a trailing newline, input whose correct Result ends in a newline, empty input, and input that is not UTF-8.
-- **Host** (`qgate-fronts/tests`): the port-in-use message names the port and both remedies; `serve.json` appears before the first request; an unknown path returns JSON; a Call's HTTP status matches its Error kind; the call log holds no Sensitive value.
-- **Services** (each Service crate's tests): every Call against a fake. `mailbox` proves a partial Cloudflare failure is reported rather than hidden, and that two aliases polled at once each see only their own mail.
-- **Effect-free** (`qgate-tools/tests`): holds an allow-list of crates a Tool crate may depend on, and fails if any Tool crate's `Cargo.toml` names one that is not on it. A Service crate is exempt from the allow-list and is instead checked for the opposite: that it names the client it uses. `std::fs` and `std::net` have no crate to list, so this test is the backstop and review against the contract's rules (PRODUCT C8) is the real check. A workspace-root `clippy.toml` names the banned items — functions (`std::fs::read`, `std::time::Instant::now`) under `disallowed-methods`, types (`std::fs::File`, `std::net::TcpStream`) under `disallowed-types` — and applies workspace-wide, because clippy config cannot be scoped per crate upward. The non-Tool crates opt out explicitly: a crate that needs the clock, the port, or a file repeats the workspace lint tables in its own `Cargo.toml` and sets `disallowed_methods = "allow"` and `disallowed_types = "allow"` there. It cannot do this beside `[lints] workspace = true` — Cargo refuses to combine inheritance with an override, and names only those two ways out — so `qgate-fronts` carries its own copy. Keep a copy in step with the root when a workspace lint changes.
+- **Guard tests** (application crate): every route, with an evil `Host`, an evil `Origin`, `Origin: null`, a cross-site `Sec-Fetch-Site`, a GET that must not change State, and an SDK-shaped request to `/v1` with no `Origin`. A route that returns data without the guard fails the suite.
+- **Parity tests**: one Request sent three ways (Interface, Console, Command) gives the same Result shape and the same Failure. Assert on output, not exit code.
+- **Registry test**: every Request declared once appears exactly once as an Interface route and once as a Command, with the same input schema.
+- **Boot tests**: every Page name exists in the built page set; every Command path is in `route:list`; migration filenames are unique across crates, and an empty database migrates twice with the second a no-op.
+- **Canary test**: a known secret placed in the Password, in every LLM Key and in every Credential field appears in no answer, no Log row, no log line and no Backup. Secrets are stored hashed or sealed, never readable.
+- **Listener test**: after `start`, every Dependency listener is on `127.0.0.1`; the generated mihomo YAML contains no `0.0.0.0`, a controller secret, and ports inside the managed range.
+- **Supervisor test**: a Proxy survives a session ending and a client disconnect; a crashed Dependency restarts with backoff and stops being restarted after the cap.
+- **Settings test**: changing a Setting in the browser takes effect in the same process, without a restart, and a locked Host serves only login and static files.
+- **Conversion tests** (LLM): recorded replays per shape pair, including parallel tool calls, thinking with tools, images, and a stream that errors after the commit. `/v1` refuses an unauthenticated request and accepts a keyed one.
+- **Package tests**: each backend crate's handlers run against its own temporary database. Never import the application crate to make a package test pass.
+- **Live tests**: `qgateway doctor --live` and the two spikes. They need the Owner's real accounts and are run by hand, logged in `capabilities.toml` with the date. Never in CI. `LIVE=1` does not make a live test run in CI; it makes it skip everywhere else.
 
-For any change to the window:
+## The matrix
 
-```
-cargo run -p qgate -- gui --list-scenes
-cargo run -p qgate -- gui --snap out/<scene>.png --scene <scene> --theme light --scale 2
-cargo run -p qgate -- gui --snap out/<scene>.png --scene <scene> --theme dark --scale 2
-cargo run -p qgate -- gui --tree out/<tree>.json
-```
+`capabilities.toml` is the source of truth. `docs/matrix.md` is generated from it and never hand-edited.
 
-`out/` must exist. Give every state worth seeing a scene — at least empty, filled, result, Failure, and a pending Call; DESIGN §7 lists the full set. Open both PNGs and read the tree before claiming a screen works.
+- A row moves up only when the test that proves it is named in `test_ids` and exists.
+- States: `absent`, `spike`, `partial`, `tested-offline`, `tested-live`, `shipped`.
+- An agent may move a row up to `tested-live`. Only the Owner moves a row to `shipped`, and the row must carry the Owner's commit.
+- CI fails if the rendered Markdown differs from the committed one, or if a row at `tested-*` or above names a test that does not exist.
 
 ## Deliberate choices — do not "fix" these
 
-- No self-registration (no `linkme`, no `rune-register`). The list in `qgate-tools` is the single place a Tool or Service is added.
-- No run-time loading of Tools or Services, native or WebAssembly.
-- No code a person drops in a folder is ever executed by Qgate. A Module is a caller over HTTP; nothing in configuration names a program to run.
-- No grants, no consent prompts, no per-Module permissions. A Module has complete access, by decision. The call log is a record.
-- No web pages: a request with an `Origin` header is refused with 403 (DESIGN §9). The host answers programs only.
-- No MCP registration of Service Calls. An agent gets Operations, which cannot change anything.
-- No dialect translation in the Router. It lists and forwards.
-- No per-Tool window code in v1. The Shell draws a Form from the Parameters. A Panel is a later, deliberate exception and lives in `crates/qgate`, never in a Tool or Service crate.
-- The deliberate choices above are cheap to overturn only if DESIGN.md is changed first; do not reverse one in code alone.
-- One binary. The first argument selects the front.
-- Operations have no side effects. Do not add a file, network, or clipboard call to an Operation to "save the caller a step"; make it a Service Call.
-- Qgate never generates a VPN configuration, never creates a tunnel device, and never installs a sidecar. It imports what a person brings and tells them which sidecar it needs.
+- Docs are the spine: GLOSSARY defines words, PRODUCT declares scope, DESIGN.md declares construction, ADRs record decisions. An agent does not invent product decisions while writing code.
+- A Command is an HTTP client of the running Host. No process beside the Host opens the database.
+- `qgateway init` once, foreground, prints the one-time Setup password. `start` detaches and prints no secret.
+- The Host boots locked. Login unwraps the data key; Dependencies and Jobs start after unlock.
+- `.env` is boot settings only. Editable Settings live in the database and apply live.
+- The vault key is wrapped by the Owner's Password. `APP_KEY` alone is not encryption for stored secrets.
+- Every Dependency listener binds `127.0.0.1`. Mihomo's config is plaintext exception: generated, `0600`, binds hardcoded.
+- No network mode, ever. The Host and every Dependency answer only this machine.
+- No Capability ships a page. The application crate owns every Page, Menu entry, schema and Command.
+- No Capability depends on another Capability's crate or tables. Seams are supplied by the application crate.
+- No public crates until a second Application has used one for a month. The repo is public; crates.io is not.
+- No bundled third-party binary and no stored credential in source. Mihomo is downloaded on click with a pinned SHA-256. Psiphon ships no binary and no IDs.
+- No dependency is added without asking. No new crate without a `capabilities.toml` row.
+- Be honest about what is not verified. Unverified items live in DESIGN.md §12 with the date they were last checked.
+

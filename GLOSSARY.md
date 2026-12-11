@@ -1,137 +1,325 @@
-# Qgate
+# Qgateway
 
-Qgate is a foundation: one local host that holds many small, unrelated developer **Tools** and **Services**, offers every one of them to a person in a window, in a terminal, or to a program over a local API, and lets one tool's result pass to another. Other applications are built on it instead of rebuilding its parts.
+Qgateway is a program you install on your own machine. It owns the things several of your programs would otherwise each rebuild: mail on your domains, a way out to the internet, a local address for model requests, and made-up identities. It offers them to any program on this machine. You set it up and watch it in the browser.
 
 ## Language
 
 ### The pieces
 
-**Qgate**:
-The product: the one app that holds every **Tool** and **Service**.
-_Avoid_: the suite, the platform
+**Qgateway**:
+The product: the base code, and the program built from it. Its binary is `qgateway`.
+_Avoid_: Qgate, the suite, the platform, the toolbox
 
-**Tool**:
-A named set of related **Operations** that a person adds, removes, or opens as one thing. It is what the sidebar lists, what the command line names first, and what prefixes its **Operations** for an agent. A Tool is pure: nothing in it touches anything.
-_Avoid_: plugin, module, extension, add-on
+**Application**:
+A program built on Qgateway's code: Qgateway itself, or a fork that adds its own Capabilities and pages.
+_Avoid_: app (when Qgateway is meant), plugin, extension, edition
 
-**Operation**:
-One transformation a Tool can run: it takes **Parameters**, returns one **Result**, and touches nothing else. Given the same **Parameters** and the same **Entropy**, it always returns the same **Result**. An agent sees each **Operation** as one MCP tool.
-_Avoid_: command (as a noun for this), capability, verb
+**Crate**:
+One Rust package in the workspace. The application crate is `qgateway`; a backend crate is named `qgateway-<capability>`.
+_Avoid_: module, package, repo
 
-**Service**:
-A named set of related **Calls** that may touch the network, the filesystem, a process, or the clock, and that holds state between calls. A Service is where the Cloudflare account, the **Domain** list, the **Exit** pool, and the **Provider** registry live. It is what a **Module** asks when it needs something done rather than computed.
-_Avoid_: integration, connector, backend
+**Capability**:
+One thing Qgateway offers that you set up and use. A Capability has its own page, its own Settings and its own stored data.
+_Avoid_: feature, module, tool, service, plugin, part, piece, block
 
-**Call**:
-One transformation a Service offers. A Call has the same shape as an **Operation** — Parameters, a Main input, a Result — and additionally declares its **Effects**. A Call that spends money, deploys, or waits is still one Call.
-_Avoid_: action, method, endpoint
+**Home**:
+The Capability that holds what every page needs: logging in, the Menu, the Settings about the whole Host, the Log, and the Console. It is the page you land on.
+_Avoid_: shell (for this), dashboard, admin
 
-**Effects**:
-What a Call is allowed to touch, declared on the Call and drawn from a fixed set: `net`, `fs`, `proc`, `clock`. An **Operation** declares none, and the registry refuses a Tool whose Operation declares any.
-_Avoid_: permissions, capabilities, scopes
+### Who
 
-**Entropy**:
-Unpredictable bytes that a **Front** supplies to an **Operation** or **Call** which needs randomness, such as one that generates a password. It is not a **Parameter** and an agent never sees it as one.
-_Avoid_: seed, nonce, random, salt
+**Owner**:
+The one person who logs in to the browser. The username is `admin`.
+_Avoid_: user, admin, account
 
-**Parameter**:
-A named argument an **Operation** or **Call** accepts, such as a length or an algorithm.
+**Client**:
+A program on this machine that sends Requests to the Interface. A Client is never logged in.
+_Avoid_: module, plugin, caller, user
 
-**Main input**:
-The one **Parameter** holding what an **Operation** or **Call** transforms. A **Hand-off** fills it; one that only generates has none.
-_Avoid_: stdin (as the name for it), payload, source
+**Program**:
+Any separate software that uses Qgateway: a Client, or an Application.
+_Avoid_: app, plugin, module
+
+### Secrets
+
+**Setup password**:
+The one-time Password printed at the end of `qgateway init`. It stops working when the Owner sets their own.
+_Avoid_: default password, temporary password
+
+**Password**:
+The secret the Owner logs in with. There is no default.
+_Avoid_: passphrase, PIN
+
+**LLM Key**:
+A secret a program may send with a request to the LLM address. It admits the program only to the Models it names.
+_Avoid_: API key, token, key (alone)
+
+### What a Capability hands out
+
+**Resource**:
+A thing a Capability owns and hands out, which a Program refers to later. A Resource has a State.
+_Avoid_: object, entity, record, item
+
+**Value**:
+A thing a Capability makes fresh on Request and does not keep.
+_Avoid_: result, output
+
+**Request**:
+One ask from a Program or the Owner: do this, or give me this.
+_Avoid_: operation, call, action, method, query
 
 **Result**:
-The value an **Operation** or **Call** returns. It has one **Kind** and may be **Sensitive**.
-
-**Kind**:
-What a value is: text today; structured data and raw bytes arrive with the first **Tool** that needs them. A **Hand-off** works only when the receiving **Main input** takes the sender's **Kind**.
-_Avoid_: type (as the name for it), format, MIME type
-
-**Front**:
-One of the ways of reaching the same **Operations** and **Calls**: the window, the command line, the local API, or MCP. Every **Front** offers every **Tool** and **Service**.
-_Avoid_: interface (as the name for it), surface, entry point, mode
-
-**Hand-off**:
-Giving one **Result** to another **Operation** or **Call** as its **Main input**. A person does it from a menu; a script does it with a pipe; a **Module** does it by passing the value. Each one moves one **Result** one step. In the window the menu's button reads "Send to…"; the concept, and the word in code and docs, is Hand-off.
-_Avoid_: chain, wiring, workflow
-
-### The host and what is built on it
-
-**Host**:
-The running `qgate serve` process: the one place a **Module** reaches, and the one process that owns the **Services**' state, credentials, and rate-limit budget. It is not a new kind of thing in the contract; it is the process that runs the local API **Front**.
-_Avoid_: server, daemon, runtime
-
-**Module**:
-A program a person runs that calls Qgate over the local API. It is written in any language, lives in its own process, keeps its own state, and is never loaded, linked, or supervised by Qgate. A Module is a caller, not a thing compiled in.
-_Avoid_: plugin, add-on, extension
-
-**Alias**:
-A generated address on an onboarded **Domain**, such as `k7f2x9q1@example.com`. Nothing provisions it: the **Domain**'s catch-all rule delivers mail for any local part.
-_Avoid_: address (as the name for the generated one), mailbox, inbox
-
-**Domain**:
-A name the **Mailbox** Service has onboarded to Cloudflare Email Routing. Each Domain is its own Cloudflare zone, may be switched on and off, and takes its turn in the round-robin that hands out **Aliases**.
-_Avoid_: zone, site, host
-
-**Mailbox**:
-The **Service** that owns the Cloudflare side of mail: the **Domains**, the deployed Worker, the D1 database, the catch-all rules, and the reading of stored messages.
-_Avoid_: mail server, inbox
-
-**Exit**:
-One configured way out to the internet — an imported VPN configuration, a proxy URL, or a **Relay**. The **egress** Service turns an Exit into a local proxy URL a **Module** can use.
-_Avoid_: proxy (as the name for the configured thing), tunnel, VPN
-
-**Relay**:
-A small program deployed to a hosting platform that forwards one HTTP request to a named target and returns the answer, so the caller appears to come from the platform's address. A Relay is an **Exit** that Qgate may deploy.
-_Avoid_: worker (as the name for it), edge function, reverse proxy
-
-**Provider**:
-A model endpoint a **Module** registers with the host: a base URL, a credential, and a dialect. The **Router** lists and forwards to registered Providers.
-_Avoid_: model (as the name for the endpoint), upstream, vendor
-
-**Router**:
-The host's `/v1` HTTP surface, which lists the registered **Providers** and forwards a request to the one that serves a named model. It translates nothing.
-_Avoid_: gateway, proxy (as the name for it), aggregator
-
-### The window
-
-**Shell**:
-The part of the window that belongs to Qgate rather than to any **Tool** or **Service**: the sidebar, the **Form**, the **Hand-off** menu.
-_Avoid_: chrome, host, container
-
-**Section**:
-A named group in the sidebar. It is not a thing a person creates or edits: it exists exactly while at least one **Tool** or **Service** declares it, and in no other case.
-_Avoid_: category, folder, tab
-
-**Form**:
-The standard screen Qgate draws for a **Tool** or **Service** from its **Parameters**: a control per **Parameter**, a way to run, and a place for the **Result**.
-_Avoid_: generated view, generic UI
-
-**Panel**:
-A custom screen a **Tool** or **Service** gets instead of a **Form** when the **Form** is not enough.
-_Avoid_: custom view, widget
-
-### Values and outcomes
-
-**Sensitive**:
-Marked as something Qgate must never store, remember, or log, such as a generated password or an extracted verification link. A **Result** computed from a **Sensitive** value is **Sensitive** too.
-_Avoid_: secret, private, masked
-
-**Error**:
-Why a run produced no **Result**. Qgate distinguishes three kinds because each one asks a different person to act.
-
-**Usage error**:
-An **Error** where the request itself is malformed: an unknown Tool, a missing **Parameter**, a value of the wrong shape. Fix the request.
-_Avoid_: invalid request, bad arguments
+What a Request gives back when it succeeds.
+_Avoid_: output, response, answer
 
 **Failure**:
-An **Error** where the **Operation** or **Call** ran and rejected its input, such as text that is not valid JSON. Fix the input. Bytes that cannot be decoded at all never reach an **Operation**, so they are a **Usage error** instead.
-_Avoid_: rejection, bad input
+A Request that Qgateway accepted, ran, and refused. A Failure says what to fix.
+_Avoid_: error (for a Failure), rejection, exception
 
-**Internal error**:
-An **Error** where Qgate itself is broken. Report it.
+**Error**:
+Qgateway's answer to a request it never accepted: unreadable, not allowed, or Qgateway's own fault.
+_Avoid_: failure (for an Error), exception
 
-**Disable**:
-To switch off a **Tool** or **Service** that is part of the build, so that no **Front** lists it or can run it. Not in v1.
-_Avoid_: remove (that deletes the crate), hide, uninstall
+### How a Program reaches a Capability
+
+**Qgateway address**:
+Where Qgateway answers on this machine: `http://127.0.0.1:<port>`. The Interface and the LLM address are paths under it.
+_Avoid_: base URL (for this), host (alone)
+
+**Interface**:
+The Requests Qgateway answers under `/api` on this machine. This is what a Client uses.
+_Avoid_: API, front, surface, endpoint (for a URL)
+
+**LLM address**:
+Where the LLM takes model requests: the Qgateway address plus `/v1`.
+_Avoid_: gateway address, base URL (for this)
+
+**Guard**:
+The checks every request passes before Qgateway reads it: the `Host` must be this machine, a present `Origin` must be the Console's, and no request without an `Origin` may carry a session.
+_Avoid_: middleware (for this), firewall, auth (for this)
+
+**Command**:
+A Request run from the terminal as `qgateway <capability> <action>`. A Command asks the running Host; it does not work without one.
+_Avoid_: CLI, subcommand, verb
+
+**Lifecycle command**:
+A terminal command that controls the Host rather than a Capability: `qgateway init`, `start`, `stop`, `restart`, `status`, `update`, `reset-password`.
+_Avoid_: command (alone, for these)
+
+**Console**:
+The page where the Owner runs any Request by hand. It sends the same Requests the Interface answers, allowed by the Owner's Session instead of a Client's access.
+_Avoid_: playground, tester, try-it, workbench
+
+### The browser
+
+**Page**:
+One screen in the browser, with its own address.
+_Avoid_: screen, view, dashboard, panel, tab
+
+**Menu**:
+The left-hand list that opens Pages.
+_Avoid_: sidebar, nav, navigation
+
+**Session**:
+The Owner's logged-in browser, carried by a cookie from login until logout, expiry, or a Password change.
+_Avoid_: login (for the state), auth
+
+### Running
+
+**Host**:
+The running Qgateway process on this machine: what `qgateway start` begins and `qgateway stop` ends.
+_Avoid_: server, daemon, runtime, instance, service
+
+**Dependency**:
+A separate program Qgateway needs and installs only when you click. Each Proxy has a Kind, and each Kind needs one Dependency.
+_Avoid_: engine, core (for a Dependency), helper, sidecar, binary
+
+**Kind**:
+What carries a Proxy's traffic: Mihomo for share links, WireGuard files, proxy URLs and WARP; the Psiphon client for Psiphon.
+_Avoid_: engine, protocol, type
+
+**State**:
+Whether a Resource is Enabled or Disabled. Only the Owner changes it.
+_Avoid_: status, mode
+
+**Running**:
+A Resource whose program is up right now. Running is a fact the Host reports, not something the Owner sets.
+_Avoid_: serving, started, active, alive
+
+**Check**:
+One probe of a Resource, with a time and an outcome.
+_Avoid_: test, health check, ping
+
+**Ready**:
+A Resource whose last Check passed.
+_Avoid_: live, healthy, ok, working
+
+**Unready**:
+A Resource whose last Check failed.
+_Avoid_: dead, down, broken
+
+**Unchecked**:
+A Resource that has not been checked yet.
+_Avoid_: unknown, pending
+
+**Enabled**:
+A Resource the Owner has switched on and that Qgateway offers.
+_Avoid_: active, on
+
+**Disabled**:
+A Resource the Owner switched off. It is kept, not deleted, and not offered.
+_Avoid_: off, inactive, hidden, paused
+
+**Job**:
+Work Qgateway runs after a Request has returned: a deploy, a fetch, a Check. The Log records it.
+_Avoid_: task, background work, queue item
+
+**Log**:
+The record of Requests and events, one line each.
+_Avoid_: call log, history, audit
+
+**Version**:
+The build number of a Host, and the revision of Qgateway's code an Application is built from.
+_Avoid_: release, build, tag
+
+### Stored data
+
+**Data folder**:
+The folder the installer asks for. It holds the database, the Log, the Backups and the downloaded Dependencies. Qgateway writes nothing outside it.
+_Avoid_: install folder, app data, storage
+
+**Migration**:
+A versioned change to Qgateway's stored data that runs when the Host starts. A Backup is made first.
+_Avoid_: schema change, upgrade
+
+**Backup**:
+A copy of the database, made before anything changes it or whenever the Owner asks.
+_Avoid_: export, snapshot, dump
+
+**Restore**:
+Putting a Backup back in place of the database.
+_Avoid_: import, recover
+
+### Mailbox
+
+**Mailbox**:
+The Capability that gives out Addresses on your Domains and holds the Email that arrives for them.
+_Avoid_: mail, email, inbox, mail server
+
+**Domain**:
+A domain you own that Mailbox has onboarded to Cloudflare. Mail sent to any Address at the Domain reaches the Mail Worker.
+_Avoid_: zone, site, host
+
+**Mail Worker**:
+The program Mailbox uploads to your Cloudflare account. It receives Email for a Domain and stores it. The word is Cloudflare's; a queue worker is a different thing.
+_Avoid_: worker (alone), function, script, handler
+
+**Address**:
+An address on a Domain. Mailbox makes one on Request and does not track it.
+_Avoid_: alias, email address (alone), mailbox, inbox
+
+**Email**:
+One message received for an Address.
+_Avoid_: mail, message, mail item
+
+### Proxies
+
+**Proxies**:
+The Capability that imports ways out to the internet and serves each one on its own Proxy address.
+_Avoid_: egress, VPN, tunnels, exits
+
+**Proxy**:
+One way out to the internet that Proxies imported and can serve. One share link, one WireGuard file, one proxy URL, one Psiphon region, or one WARP connection is one Proxy.
+_Avoid_: exit, config, node, server, tunnel, profile
+
+**Subscription**:
+A remote list that Proxies fetches and turns into Proxies.
+_Avoid_: source, feed, provider
+
+**Psiphon**:
+A kind of Proxy whose way out is a Psiphon region.
+_Avoid_: Psiphon core, tunnel core
+
+**WARP**:
+A kind of Proxy whose way out is Cloudflare WARP.
+_Avoid_: Cloudflare VPN, 1.1.1.1
+
+**Proxy address**:
+The address on this machine where a Proxy is served. A Program points a browser or a request at it.
+_Avoid_: endpoint, port (alone), bind, listener, local address (alone)
+
+**Exit address**:
+The public address a site sees when traffic leaves through a Proxy.
+_Avoid_: exit IP, public IP, egress IP
+
+**Exit**:
+The Proxy an Endpoint's requests leave through. With no Exit, they leave directly.
+_Avoid_: route, egress, upstream proxy
+
+### Relays
+
+**Relays**:
+The Capability that deploys Relays to hosting platforms.
+_Avoid_: edge functions, workers (for this)
+
+**Relay**:
+A program Relays deploys to your hosting account. It forwards a request that names its target in headers, if the target is on its Allowlist. A Relay is not a Proxy: a browser cannot use it as one. On Cloudflare it is deployed as a Worker, but it is not the Mail Worker.
+_Avoid_: worker (for this), edge function, reverse proxy
+
+**Allowlist**:
+The hosts a Relay may forward to. A Relay forwards to nothing else.
+_Avoid_: whitelist, permitted hosts
+
+**Relay secret**:
+The secret a Relay requires before it forwards. Relays sets it on the platform at deploy.
+_Avoid_: token, key (alone)
+
+### LLM
+
+**LLM**:
+The Capability that takes model requests on the LLM address and sends each one to the Endpoint that serves its Model.
+_Avoid_: gateway, router, proxy (for this)
+
+**Endpoint**:
+One source of Models: a Base URL, a Credential, and the Shapes it speaks.
+_Avoid_: provider, upstream, vendor
+
+**Endpoint name**:
+The short name the Owner gives an Endpoint. It is the part before the slash in a Model's name.
+_Avoid_: slug, prefix, id
+
+**Base URL**:
+The web address of an Endpoint, which Qgateway adds a path to.
+_Avoid_: address, host, server
+
+**Shape**:
+The request and response form an Endpoint speaks: OpenAI chat completions, OpenAI Responses, or Anthropic messages.
+_Avoid_: format, dialect, protocol, API
+
+**Model**:
+One model on one Endpoint. A Program names it `<endpoint-name>/<model>`, and may add a Level after a colon.
+_Avoid_: deployment, engine, LLM (for one Model)
+
+**Level**:
+How hard a Model thinks before it answers, written after a colon in a Model's name. The Levels a Model accepts are set on the Model by the Owner, never discovered.
+_Avoid_: effort, thinking, reasoning, variant, suffix
+
+**Credential**:
+A secret Qgateway stores and presents to a remote service: an Endpoint, Cloudflare, or a hosting platform. It is shown once when saved and can be replaced.
+_Avoid_: token, API key, secret
+
+### Identity
+
+**Identity**:
+The Capability that makes up names, usernames and passwords on Request.
+_Avoid_: generator, fake data, persona
+
+**Generated Identity**:
+A first name, a last name, a username and a password made on Request. It is a Value: Identity does not keep it.
+_Avoid_: fake identity, persona, credential
+
+### Settings
+
+**Setting**:
+One value the Owner can change. A Setting about one Capability lives on that Capability's page; a Setting about the whole Host lives in Home.
+_Avoid_: config, preference, option, variable

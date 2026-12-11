@@ -1,0 +1,169 @@
+# Capabilities and their state. docs/matrix.md is generated from this file.
+# States: absent | spike | partial | tested-offline | tested-live | shipped
+# An agent moves a row up to tested-live. Only the Owner moves a row to shipped,
+# and only with the Owner's commit named in `owner_commit`.
+
+[[capability]]
+id = "home"
+title = "Home"
+crate_path = "crates/qgateway"
+surface = "Shell: login, Menu, Settings, Log, Console"
+state = "spike"
+milestone = true
+tests = ["built_pages_point_at_files_in_this_crate", "is_server_is_false_under_test", "a_tick_is_not_run_until_invoked"]
+note = "Milestone one. init, start, stop, status, reset-password, backup; Setup password; no default Password. Design risks proven: page location, tick gating."
+owner_commit = ""
+
+[[capability]]
+id = "identity"
+title = "Identity"
+crate_path = "crates/qgateway-identity"
+surface = "Generated Identity values"
+state = "absent"
+milestone = true
+tests = []
+note = "Milestone one. Smallest Capability; proves one Request three ways."
+owner_commit = ""
+
+[[capability]]
+id = "llm"
+title = "LLM"
+crate_path = "crates/qgateway-llm"
+surface = "/v1 chat completions + Anthropic messages, streaming, tools"
+state = "absent"
+milestone = true
+tests = []
+note = "Milestone one. LLM Key always required. No Levels, no failover list, no Responses shape."
+owner_commit = ""
+
+[[capability]]
+id = "llm"
+title = "LLM: Levels"
+crate_path = "crates/qgateway-llm"
+surface = "endpoint/model:level; per-Model declared Levels"
+state = "absent"
+milestone = false
+tests = []
+note = "Later. Levels are set on the Model, never discovered from the Endpoint."
+owner_commit = ""
+
+[[capability]]
+id = "llm"
+title = "LLM: Responses shape"
+crate_path = "crates/qgateway-llm"
+surface = "/v1/responses"
+state = "absent"
+milestone = false
+tests = []
+note = "Later. previous_response_id needs stored input items; Codex ships its own Responses-to-chat shim."
+owner_commit = ""
+
+[[capability]]
+id = "llm"
+title = "LLM: failover list"
+crate_path = "crates/qgateway-llm"
+surface = "ordered (endpoint, model, level) triples"
+state = "absent"
+milestone = false
+tests = []
+note = "Later. Only on 408/429/5xx/connect/TLS/timeout, only before the first content delta, never on 4xx."
+owner_commit = ""
+
+[[capability]]
+id = "mail"
+title = "Mailbox"
+crate_path = "crates/qgateway-mail"
+surface = "Domains, Mail Worker, Addresses, Email, code and link extraction"
+state = "spike"
+milestone = false
+tests = []
+note = "Spike first: one Email end to end through a deployed Worker. Thresholds in DESIGN.md §13."
+owner_commit = ""
+
+[[capability]]
+id = "proxy"
+title = "Proxies"
+crate_path = "crates/qgateway-proxy"
+surface = "mihomo, one loopback listener per Proxy, Subscriptions, Checks"
+state = "spike"
+milestone = false
+tests = []
+note = "Spike first: one WireGuard Proxy through mihomo on 127.0.0.1, started and stopped with the Host."
+owner_commit = ""
+
+[[capability]]
+id = "proxy"
+title = "Proxies: Psiphon"
+crate_path = "crates/qgateway-proxy"
+surface = "psiphon-tunnel-core child process per region"
+state = "absent"
+milestone = false
+tests = []
+note = "Later. User supplies the client binary and the Psiphon config. Qgateway ships no binary and no IDs. Psiphon's Terms of Service restrict third-party clients."
+owner_commit = ""
+
+[[capability]]
+id = "proxy"
+title = "Proxies: WARP"
+crate_path = "crates/qgateway-proxy"
+surface = "WireGuard to Cloudflare WARP endpoints"
+state = "absent"
+milestone = false
+tests = []
+note = "Later. WARP exit is the nearest point of presence, not a chosen country. Identity persisted, never re-registered per start."
+owner_commit = ""
+
+[[capability]]
+id = "proxy"
+title = "Proxies: OpenVPN files"
+crate_path = "crates/qgateway-proxy"
+surface = ".ovpn file import"
+state = "absent"
+milestone = false
+tests = []
+note = "Later. mihomo has an OpenVPN outbound since v1.19.25 but takes structured fields; a .ovpn parser with a directive allowlist must be written."
+owner_commit = ""
+
+[[capability]]
+id = "proxy"
+title = "Proxies: chains"
+crate_path = "crates/qgateway-proxy"
+surface = "two Proxies in order"
+state = "absent"
+milestone = false
+tests = []
+note = "Later."
+owner_commit = ""
+
+[[capability]]
+id = "relay"
+title = "Relays"
+crate_path = "crates/qgateway-relay"
+surface = "deploy forwarding programs to Cloudflare, Vercel, Netlify"
+state = "absent"
+milestone = false
+tests = []
+note = "Later. Allowlist, platform secret, terms warning on the page before each deploy. Cloudflare and Vercel terms forbid proxying; the decision is the Owner's."
+owner_commit = ""
+
+[[capability]]
+id = "home"
+title = "Home: require a Key locally"
+crate_path = "crates/qgateway"
+surface = "Settings switch: Clients on this machine must send a Key"
+state = "absent"
+milestone = false
+tests = []
+note = "Later. Off by default. The Guard stops browsers either way; this adds protection against other local processes."
+owner_commit = ""
+
+[[capability]]
+id = "home"
+title = "Home: update"
+crate_path = "crates/qgateway"
+surface = "qgateway update"
+state = "absent"
+milestone = false
+tests = []
+note = "Later. Verifies the release checksum before replacing the binary."
+owner_commit = ""
