@@ -2498,12 +2498,14 @@ name = "qgate"
 version = "0.1.0"
 dependencies = [
  "laravel-rust",
+ "libc",
  "mimalloc",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

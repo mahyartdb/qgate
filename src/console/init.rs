@@ -26,8 +26,10 @@ pub async fn init(
     console: &mut Console,
 ) -> laravel::Result<u8> {
     if User::query().count().await? > 0 {
-        console.error("Qgateway is already set up: an Owner exists.");
-        console.line("  Forgot the Password? Run `qgateway reset-password` on this machine.");
+        console.error(
+            "Qgateway is already set up: an Owner exists.\n  \
+             Forgot the Password? Run `qgateway reset-password` on this machine.",
+        );
 
         return Ok(2);
     }
@@ -35,9 +37,9 @@ pub async fn init(
     if std::path::Path::new(&env_path).exists() {
         console.error(format!(
             "`{env_path}` already exists. init does not overwrite it: it holds APP_KEY, \
-             and a new key would sign out every session and make sealed secrets unreadable."
+             and a new key would sign out every session and make sealed secrets unreadable.\n  \
+             Move the file aside first if you mean to start over."
         ));
-        console.line("  Move the file aside first if you mean to start over.");
 
         return Ok(2);
     }

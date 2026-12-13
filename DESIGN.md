@@ -173,7 +173,7 @@ Middleware, on every route. This replaces the old design's "refuse any request w
 | `Origin` | if present, must be the Console's own origin; `Origin: null` is refused | ignored (SDKs send none) |
 | `Origin` absent | accepted; never carries a Session | accepted |
 | `Sec-Fetch-Site` | `cross-site` is refused on every write | ignored |
-| Authentication | Owner Session, or the control token | `Authorization: Bearer` or `x-api-key`, always |
+| Authentication | Owner Session | `Authorization: Bearer` or `x-api-key`, always |
 | Content type | `application/json` on every write | `application/json` |
 | CORS response headers | exact-origin echo only, `Vary: Origin` | none |
 | `Upgrade` / WebSocket | refused | refused |
@@ -199,7 +199,9 @@ qgateway reset-password  local terminal only; issues a new Setup password
 qgateway update        later
 ```
 
-`start` spawns the binary with no word, detached, with a pid file and a control token file in the Data folder, and prints the Qgateway address plus how to stop. `stop` sends the control token to a loopback-only route, `POST /<control>/shutdown`, which returns 202 and lets in-flight requests finish. Windows has no signal to send a detached process, so this is the only graceful path; termination is the fallback and is said out loud.
+`start` spawns the binary with `serve`, detached, waits until the Host answers `GET /__qgateway`, then writes a pid file in the Data folder and prints the Qgateway address plus how to stop. There is no control token and no stop route. The pid file holds three lines: the pid, the address, and when the process started. The address is what `status` trusts to say a Host is there. The start time is what `stop` trusts to end the right process, because an operating system hands a pid out again.
+
+`stop` reads the pid file and ends only the process that started when the file says. On Linux it sends `SIGTERM`, which the framework's `serve` treats as a graceful shutdown, so requests in flight finish. On Windows there is no signal to send a process with no console, so `stop` ends the process and says so; a request in flight is cut off. On macOS `stop` is not built yet and says so. The pid file is left in place; `status` reports the Host running until it has gone, then finds the file stale and removes it.
 
 **The Host is the only writer.** Commands for Requests, which are routes in the application crate (`#[command("start")]`, `#[command("stop")]`, ... for lifecycle, and one command per Request dispatched over HTTP), are HTTP clients. They never open the database. With the Host down they say: `Qgateway is not running. Run qgateway start.`
 
@@ -225,9 +227,13 @@ Side effects run in a tick instead:
 
 ### Detaching
 
-`start` cannot use Laravel's `Process`: dropping a `RunningProcess` terminates the child, and the default timeout is 60 seconds. It uses `std::process::Command` with platform flags (creation flags on Windows, a new session on Unix), stdout and stderr redirected to a log file in the Data folder, and the parent prints the address and exits. A test closes the console and confirms the Host survives.
+`start` cannot use Laravel's `Process`: dropping a `RunningProcess` terminates the child, and the default timeout is 60 seconds. It uses `std::process::Command` with platform flags (creation flags on Windows, a new process group on Linux), stdout and stderr redirected to a log file in the Data folder, and the parent prints the address and exits.
 
-`init` and `start` set `APP_BASE_PATH` to `current_exe().parent()` and change directory to it before `Application::configure()` runs. `APP_BASE_PATH` cannot be set in `.env`, because Laravel reads `.env` from the directory it started in. Test: `cd C:\ && qgateway start`, then check which database opened.
+The framework reads `.env` from the folder a process starts in, and every path in `.env` is relative to it (`laravel-rust-core-0.3.0/src/config/env.rs:67`, `app.rs:51`). So a Host started from any other folder comes up with no key and no database, answers the probe all the same, and would be called running. `start` refuses, before it starts anything, when the program's own folder has no `.env`. The install folder is the program beside `.env`, `public`, `resources` and `storage`.
+
+The launcher reads the same settings as the Host, so the port is the one in the program's `.env` and not the framework's default. The framework reads `.env` inside `Application::run`, so `main` moves the process to the program folder first, for the word `start` only. A relative `--data-dir` meant the folder the person stood in: `main` remembers that folder before it moves, and `start` resolves the path against it. `status` and `stop` never move, so the same relative path resolves to the same folder from all three. No other command moves, because a path a person types for `init` means where they stand.
+
+Windows gives a new process every inheritable handle of its parent. The pipe a script reads `start`'s output through is one, so the Host would hold it open for as long as it ran, and the script would wait for output that had already ended. `start` marks its own three standard handles not inheritable around the spawn, and puts them back. `std` offers no narrower list on stable Rust 1.100.1: `inherit_handles` is unstable and `raw_attribute` does not exist.
 
 ## 6. The Supervisor and Dependencies
 
@@ -447,6 +453,20 @@ Read at the pinned framework version and run. Everything else below is a guess w
 - `cargo tree` on the skeleton resolves `laravel-rust` 0.2.0; crates.io has 0.3.0. The skeleton's `cors.rs` is `Allowed::Any`.
 - `laravel-rust` 0.3.0 exists on crates.io, and every `laravel-rust-*` sub-crate in the lockfile has a 0.3.0.
 
+**Verified 2026-12-13, on Windows, by running the built binary**
+- The framework reads `.env` from the current directory, and `APP_BASE_PATH` defaults to `.`. `laravel-rust-core-0.3.0/src/config/env.rs:67,151`; `app.rs:51`. A Host started away from the program's folder ran with no key: `/` answered `500` with `no application encryption key has been specified`, while `GET /__qgateway` answered `200`.
+- `start`, `status` and `stop` work from a foreign working directory, and from a console window that then closes. The Host outlived it with its parent gone.
+- Windows reports an exited process as running while a handle to it is open: `OpenProcess` and `GetProcessTimes` both answer. Only `GetExitCodeProcess` says it has gone.
+- `cmd /C pause` with no input exits in 40 ms. It is a sleeping child only while its input is a pipe held open.
+- A `start` run with its output captured kept both pipes open until the Host stopped, so a script reading the output hung. The launcher's standard handles were inheritable and went to the Host. Clearing `HANDLE_FLAG_INHERIT` on them around the spawn fixed it, and the Host still received the log file for its own output.
+- With no `--port`, `start` used port 8000 while the program's `.env` named another, because the launcher had read `.env` from the folder it was run in.
+- A relative `--data-dir` was created beside the program once `start` moved there, not where the person stood.
+
+**Written and not run**
+- The Linux half of `start` and `stop`: `SIGTERM` through `libc::kill`, and the start time read from field 22 of `/proc/<pid>/stat` (`proc_pid_stat(5)`). Read from the `libc` 0.2.191 source and the manual, compiled on no machine, run on none. CI on `ubuntu-latest` is the first compile.
+- The macOS half is not written. `start` and `stop` refuse with a message and exit 3 there.
+- Whether the Host survives its terminal closing on Linux. `start` gives it a new process group and no terminal handles, but `stop` and the detach have only been reasoned about, never run.
+
 **Verified by building, still to do**
 - A backend crate registering routes from a service provider, with the application crate serving its pages. This is the first step of milestone one and the thing that decides §2.
 - Whether the Listener pooling of the framework's HTTP client is per origin, which decides how Endpoint-plus-Exit clients are pooled.
@@ -460,6 +480,8 @@ Read at the pinned framework version and run. Everything else below is a guess w
 - Whether the framework's test harness marks a crate's own tables under `refresh_database`. Package tests therefore use their own temporary database.
 - Whether `cargo tree` in a two-application workspace resolves one `laravel-rust`. To be checked before crates are published.
 - macOS Gatekeeper and Windows SmartScreen behaviour for an unsigned binary dropped by `curl`. To be checked on a clean machine; the installer must say what it cannot do.
+- `qgateway init` on a fresh install, checked 2026-12-13 and failing. With a `.env` beside the program it exits 1 with `no such table: users`: it counts users before any Migration has run. With no `.env` at all it exits 1 with `database connection `postgres` isn't defined`, the framework's default (`laravel-rust-core-0.3.0/src/config/database.rs:26`). Its tests pass because the test harness creates the schema. `init` does not run Migrations and does not create the Data folder, though §5 and step 2 say it does.
+- `init` takes `--env-path` and `start` takes `--data-dir`, so one install can be told two different folders. Nothing ties the `.env` to the Data folder yet. `PRODUCT.md` says `start` names who holds a taken port; it names only the port and the remedy.
 
 ## 13. Milestone one, in order
 
@@ -469,7 +491,7 @@ Each step ends with its gate green before the next begins.
 |---|------|------|
 | 1 | Pin `laravel-rust = "=0.3.0"`, commit the lockfile, add `rust-toolchain.toml`, commit the skeleton as the base | fresh clone builds; `cargo tree` shows one laravel-rust; `rustc --version` matches the file |
 | 2 | `qgateway init`: writes `.env` (production, debug off), creates the Data folder, runs Migrations, creates the Owner, prints the Setup password | running it twice refuses the second time |
-| 3 | `qgateway start` detached, `status`, `stop`; pid file, control token, base path from the exe | works from a foreign working directory on all three systems; no orphan after the window that started it is closed |
+| 3 | `qgateway start` detached, `status`, `stop`; pid file with the process start time; the Host started from the program's own folder | works from a foreign working directory on all three systems; no orphan after the window that started it is closed. Done on Windows, by hand, 2026-12-13. Linux is written and unrun. macOS is not built |
 | 4 | The Guard and the CORS allowlist | the table in §4 fails and passes as written; `Origin: null`, `Host: evil.com`, a cross-site GET, and a raw SDK call to `/v1` with a Key |
 | 5 | One dummy Request through the registry: Interface, Console and Command | one implementation, one Log row; a Command with the Host down says so |
 | 6 | Settings snapshot and vault locked at boot | changing a Setting applies live; a locked Host serves only login and static files |

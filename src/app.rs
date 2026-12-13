@@ -25,6 +25,7 @@ pub fn configure() -> ApplicationBuilder {
             routing
                 .web(routes::web::routes)
                 .api(routes::api::routes)
+                .routes(routes::host::routes)
                 .channels(routes::channels::routes)
                 .health("/up");
         })
