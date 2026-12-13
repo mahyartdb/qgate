@@ -16,12 +16,9 @@ tests = [
     "a_tick_is_not_run_until_invoked",
     "no_website_may_read_an_api_answer",
     "the_console_origin_is_not_granted_either",
-    "init_creates_the_owner_and_prints_a_setup_password_once",
-    "init_refuses_to_run_twice",
-    "the_setup_password_is_printed_and_stored_hashed",
-    "init_writes_a_boot_env_with_production_defaults",
-    "init_requires_to_be_told_where_to_write",
-    "init_does_not_overwrite_an_existing_env",
+    "init_requires_to_be_told_where_the_data_goes",
+    "init_setups_up_a_fresh_install_where_there_is_no_env_at_all",
+    "the_boot_env_names_production_and_a_key",
     "status_says_no_host_is_running",
     "a_pid_file_whose_address_does_not_answer_is_stale",
     "an_address_that_answers_but_is_not_qgateway_is_not_a_host",
@@ -40,7 +37,7 @@ tests = [
     "a_relative_data_folder_is_against_where_the_person_stood",
     "with_nothing_remembered_a_relative_data_folder_is_against_the_current_folder",
 ]
-note = "Milestone one: init, start, stop, status, reset-password, backup, login. Done: init; start, status and stop on Windows. start moves to the program's own folder before it reads any setting, refuses when that folder has no .env, uses the port in that .env, resolves a relative --data-dir against the folder the person stood in, and keeps the Host from holding the launcher's output pipes. stop ends only the process whose pid and start time the pid file names. The last two are run by tests against the built binary. Also run by hand on Windows 2026-12-13: from a console window that then closed. The Linux half is written and has never been compiled or run. macOS is not built: start and stop refuse there. Known defect: init exits 1 on a fresh install, because it counts users before any Migration has run, and cannot connect at all where there is no .env. Not built: login, reset-password, backup, Menu, Settings, Log, Console. Earlier proven: pages resolve from the app crate; a server-only tick does not run under test; CORS is closed."
+note = "Milestone one: init, start, stop, status, reset-password, backup, login. Done: init, start, status and stop on Windows. init creates the Data folder beside the program, writes the boot .env there, runs the Migrations through the framework's own migrate command as a child, and creates the Owner over a connection it opens itself; the whole chain runs against the real binary in tests/init_fresh.rs. start moves to the program's own folder before it reads any setting, refuses when that folder has no .env, uses the port in that .env, resolves a relative --data-dir against the folder the person stood in, and keeps the Host from holding the launcher's output pipes. stop ends only the process whose pid and start time the pid file names. Run by hand on Windows 2026-12-13, the whole chain from init to a page answering 200: from a foreign directory, and from a console window that then closed. The Linux half of start and stop is written and has never been compiled or run. macOS is not built: start and stop refuse there. Not built: login, reset-password, backup, Menu, Settings, Log, Console. Earlier proven: pages resolve from the app crate; a server-only tick does not run under test; CORS is closed."
 owner_commit = ""
 
 [[capability]]

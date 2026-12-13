@@ -267,7 +267,7 @@ fn boot_env(port: u16) -> String {
          LOG_CHANNEL=stderr\n\
          LOG_LEVEL=info\n\
          DB_CONNECTION=sqlite\n\
-         DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal&synchronous=normal\n\
+         DATABASE_URL=sqlite://data/qgateway.sqlite?mode=rwc&journal_mode=wal&synchronous=normal\n\
          SESSION_DRIVER=database\n\
          SESSION_TABLE=sessions\n\
          CACHE_STORE=database\n\

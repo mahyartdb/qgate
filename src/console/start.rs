@@ -81,8 +81,7 @@ pub async fn start(
         console.error(format!(
             "qgateway start: there is no `.env` beside the qgateway program ({}). \
              The Host would have no key and no database, so nothing was started.\n  \
-             This build of Qgateway does not set that file up for you yet. \
-             See DESIGN.md, section 5, Detaching.",
+             Set the program up first: qgateway init --data-dir data",
             program.display()
         ));
         return Ok(2);

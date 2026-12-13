@@ -480,8 +480,8 @@ Read at the pinned framework version and run. Everything else below is a guess w
 - Whether the framework's test harness marks a crate's own tables under `refresh_database`. Package tests therefore use their own temporary database.
 - Whether `cargo tree` in a two-application workspace resolves one `laravel-rust`. To be checked before crates are published.
 - macOS Gatekeeper and Windows SmartScreen behaviour for an unsigned binary dropped by `curl`. To be checked on a clean machine; the installer must say what it cannot do.
-- `qgateway init` on a fresh install, checked 2026-12-13 and failing. With a `.env` beside the program it exits 1 with `no such table: users`: it counts users before any Migration has run. With no `.env` at all it exits 1 with `database connection `postgres` isn't defined`, the framework's default (`laravel-rust-core-0.3.0/src/config/database.rs:26`). Its tests pass because the test harness creates the schema. `init` does not run Migrations and does not create the Data folder, though §5 and step 2 say it does.
-- `init` takes `--env-path` and `start` takes `--data-dir`, so one install can be told two different folders. Nothing ties the `.env` to the Data folder yet. `PRODUCT.md` says `start` names who holds a taken port; it names only the port and the remedy.
+- `qgateway init` on a fresh install was failing, checked 2026-12-13 and fixed the same day. With a `.env` beside the program it exited 1 with `no such table: users`: it counted users before any Migration had run. With no `.env` at all it exited 1 with `database connection `postgres` isn't defined`, the framework's default (`laravel-rust-core-0.3.0/src/config/database.rs:26`). Its tests passed because the test harness creates the schema. It now creates the Data folder beside the program, writes the `.env` there, runs the Migrations through the framework's own `migrate` command as a child process, and creates the Owner over a connection it opens itself. The whole chain is tested against the real binary in `tests/init_fresh.rs`.
+- `PRODUCT.md` says `start` names who holds a taken port; it names only the port and the remedy.
 
 ## 13. Milestone one, in order
 
