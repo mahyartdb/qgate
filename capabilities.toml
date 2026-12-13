@@ -19,6 +19,17 @@ tests = [
     "init_requires_to_be_told_where_the_data_goes",
     "init_setups_up_a_fresh_install_where_there_is_no_env_at_all",
     "the_boot_env_names_production_and_a_key",
+    "a_write_from_a_foreign_origin_is_refused",
+    "a_write_with_origin_null_is_refused",
+    "a_cross_site_fetch_is_refused",
+    "a_write_whose_body_is_not_json_is_refused",
+    "a_websocket_upgrade_is_refused",
+    "a_same_site_fetch_is_accepted",
+    "a_write_without_the_csrf_token_does_not_go_through",
+    "a_read_from_a_foreign_origin_is_answered_but_not_granted",
+    "a_wrong_password_is_refused",
+    "the_owner_can_log_in_with_the_password",
+    "repeated_failures_refuse_even_the_right_password",
     "status_says_no_host_is_running",
     "a_pid_file_whose_address_does_not_answer_is_stale",
     "an_address_that_answers_but_is_not_qgateway_is_not_a_host",
@@ -38,7 +49,7 @@ tests = [
     "reset_password_and_backup_refuse_while_the_host_is_running",
     "an_address_that_answers_but_is_not_qgateway_is_not_a_host",
 ]
-note = "Milestone one: init, start, stop, status, reset-password, backup, login. Done: init, start, stop, status, reset-password and backup on Windows. init creates the Data folder beside the program, writes the boot .env there, runs the Migrations through the framework's own migrate command as a child, and creates the Owner over a connection it opens itself; the whole chain runs against the real binary in tests/init_fresh.rs. reset-password issues a new Setup password and backup copies the database with VACUUM INTO; both refuse while a Host runs, and both are tested against the real binary in tests/reset_backup.rs. --data-dir is the name of a folder beside the program on every Lifecycle command; main moves each of them there before any setting is read. start refuses when that folder has no .env, uses the port in that .env, and keeps the Host from holding the launcher's output pipes. stop ends only the process whose pid and start time the pid file names. Run by hand on Windows 2026-12-13, the whole chain from init to a page answering 200: from a foreign directory, and from a console window that then closed. The Linux half of start and stop is written and has never been compiled or run. macOS is not built: start and stop refuse there. Not built: login, Menu, Settings, Log, Console. Earlier proven: pages resolve from the app crate; a server-only tick does not run under test; CORS is closed."
+note = "Milestone one: init, start, stop, status, reset-password, backup, login. Done on Windows: init, start, stop, status, reset-password, backup, the Guard, and the login route. init creates the Data folder beside the program, writes the boot .env there, runs the Migrations through the framework's own migrate command as a child, and creates the Owner over a connection it opens itself; the whole chain runs against the real binary in tests/init_fresh.rs. reset-password issues a new Setup password and backup copies the database with VACUUM INTO; both refuse while a Host runs, and both are tested against the real binary in tests/reset_backup.rs. --data-dir is the name of a folder beside the program on every Lifecycle command; main moves each of them there before any setting is read. The Guard refuses a foreign Origin, Origin null, a cross-site Sec-Fetch-Site, a non-JSON body and a WebSocket upgrade on every Console route, in tests/guard.rs. login takes the Username and Password, logs the Owner in, and refuses after five failures a minute, in tests/login.rs. It is tested in the harness only: a login against the real binary has not been run, because a real POST needs the framework's CSRF token and that dance has not been scripted. Not built: the login page, the logout, Authenticate on the pages, the vault and its lock, Menu, Settings, Log, Console. The Linux half of start and stop is written and has never been compiled or run. macOS is not built: start and stop refuse there. Earlier proven: pages resolve from the app crate; a server-only tick does not run under test; CORS is closed."
 owner_commit = ""
 
 [[capability]]
