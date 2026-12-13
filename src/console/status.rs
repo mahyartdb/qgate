@@ -1,6 +1,6 @@
 use laravel::console::{Console, command};
 
-use crate::host::{PidFileError, Probe, RunningHost, Stopped, process};
+use crate::host::{PidFileError, Probe, RunningHost, Stopped, data_folder, process};
 
 /// What `status` and `stop` found when they looked.
 pub enum Found {
@@ -56,12 +56,19 @@ pub fn find(data_dir: &std::path::Path) -> Found {
 /// hint goes to stderr.
 #[command("status")]
 pub async fn status(
-    /// The Data folder `start` was given.
-    #[arg(long, value_name = "PATH")]
+    /// The name of the Data folder, beside the program.
+    #[arg(long, value_name = "NAME")]
     data_dir: String,
     console: &mut Console,
 ) -> laravel::Result<u8> {
-    match find(std::path::Path::new(&data_dir)) {
+    let data = match data_folder(&data_dir) {
+        Ok(data) => data,
+        Err(error) => {
+            console.error(format!("qgateway status: {error}"));
+            return Ok(2);
+        }
+    };
+    match find(&data) {
         Found::Host(host) => {
             console.line(format!("Qgateway is running: pid {}", host.pid));
             console.line(format!("  Address: http://{}", host.address));
@@ -94,12 +101,19 @@ pub async fn status(
 /// `status` finds the file stale and removes it.
 #[command("stop")]
 pub async fn stop(
-    /// The Data folder `start` was given.
-    #[arg(long, value_name = "PATH")]
+    /// The name of the Data folder, beside the program.
+    #[arg(long, value_name = "NAME")]
     data_dir: String,
     console: &mut Console,
 ) -> laravel::Result<u8> {
-    let host = match find(std::path::Path::new(&data_dir)) {
+    let data = match data_folder(&data_dir) {
+        Ok(data) => data,
+        Err(error) => {
+            console.error(format!("qgateway stop: {error}"));
+            return Ok(2);
+        }
+    };
+    let host = match find(&data) {
         Found::Host(host) => host,
         Found::NoHost(message) => {
             console.error(format!(
@@ -137,7 +151,7 @@ pub async fn stop(
                  and the pid file was stale.\n  \
                  Nothing was stopped. Start it with: qgateway start"
             ));
-            RunningHost::remove(std::path::Path::new(&data_dir));
+            RunningHost::remove(&data);
             Ok(2)
         }
         Stopped::Reused => {
@@ -146,7 +160,7 @@ pub async fn stop(
                  another program, so it was left alone.\n  \
                  The pid file was stale and has been removed."
             ));
-            RunningHost::remove(std::path::Path::new(&data_dir));
+            RunningHost::remove(&data);
             Ok(2)
         }
     }

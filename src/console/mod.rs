@@ -1,4 +1,6 @@
+mod backup;
 mod init;
+mod reset_password;
 mod start;
 mod status;
 

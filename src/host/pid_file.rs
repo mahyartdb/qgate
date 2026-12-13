@@ -244,4 +244,21 @@ mod tests {
 
         assert_eq!(Probe::ask(&address), Probe::Closed);
     }
+
+    /// A program that accepts and says nothing, or hangs up, is a
+    /// stranger: something is there, and it is not Qgateway. The probe
+    /// must return, bounded, whatever the peer does.
+    #[test]
+    fn a_peer_that_accepts_and_says_nothing_is_a_stranger() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let stranger = std::thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+        });
+
+        let probe = Probe::ask(&address);
+
+        stranger.join().unwrap();
+        assert_eq!(probe, Probe::Stranger);
+    }
 }

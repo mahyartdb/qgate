@@ -37,7 +37,10 @@ pub async fn start(
         return Ok(3);
     }
 
-    let data = data_folder(&data_dir);
+    let data = match data_folder(&data_dir) {
+        Ok(data) => data,
+        Err(error) => return failed(console, &error.to_string()),
+    };
 
     if let Found::Host(running) = status::find(&data) {
         console.error(format!(

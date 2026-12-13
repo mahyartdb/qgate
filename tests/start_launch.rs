@@ -10,8 +10,9 @@
 //! - It must read the port from the `.env` beside the program. The
 //!   framework reads `.env` from the current directory, so a `start` run
 //!   from anywhere else would use the default port and no key.
-//! - A relative `--data-dir` must mean the folder the person stood in,
-//!   even though `start` moves to the program folder to read its settings.
+//! - The Data folder must be the same one `init` made, wherever the
+//!   command is run from: `--data-dir` is a folder name beside the
+//!   program, so the person can stand anywhere.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -31,11 +32,10 @@ const STOP_LIMIT: Duration = Duration::from_secs(20);
 fn start_output_ends_while_the_host_runs_and_the_port_comes_from_the_env_beside_the_program() {
     // A port the framework would never choose on its own: its default is 8000.
     let install = Install::new("absolute", 8797);
-    let data = install.root.join("data");
-    let data = data.to_string_lossy().into_owned();
+    let data = "data";
 
     let mut launcher = install
-        .command(&["start", "--data-dir", &data], &install.root)
+        .command(&["start", "--data-dir", data], &install.root)
         .spawn()
         .unwrap();
     let mut stdout = read_on_its_own_thread(launcher.stdout.take().unwrap());
@@ -46,9 +46,9 @@ fn start_output_ends_while_the_host_runs_and_the_port_comes_from_the_env_beside_
     // wait is bounded and the Host is not stopped until it is over.
     let out = stdout.ended_within(OUTPUT_LIMIT);
     let err = stderr.ended_within(OUTPUT_LIMIT);
-    let host_running = install.running(&data);
+    let host_running = install.running(data);
 
-    let stopped = install.stop(&data);
+    let stopped = install.stop(data);
     let _ = std::fs::remove_dir_all(&install.root);
 
     let out = out.unwrap_or_default();
@@ -73,9 +73,11 @@ fn start_output_ends_while_the_host_runs_and_the_port_comes_from_the_env_beside_
     assert!(stopped, "`stop` did not end the Host this test started:\n{err}");
 }
 
+/// The Data folder is beside the program no matter where the person
+/// stands, so `start`, `status` and `stop` all find the same one.
 #[test]
-fn a_relative_data_folder_is_where_the_person_stood_not_beside_the_program() {
-    let install = Install::new("relative", 8799);
+fn the_data_folder_is_beside_the_program_from_any_folder_the_person_stands_in() {
+    let install = Install::new("anywhere", 8799);
     let stood_in = install.root.join("stood-in");
     std::fs::create_dir_all(&stood_in).unwrap();
 
@@ -95,8 +97,8 @@ fn a_relative_data_folder_is_where_the_person_stood_not_beside_the_program() {
         .unwrap();
 
     // Look before the scratch folder is removed.
-    let where_they_stood = stood_in.join("qgdata").is_dir();
-    let beside_the_program = install.root.join("program").join("qgdata").exists();
+    let beside_the_program = install.root.join("program").join("qgdata").is_dir();
+    let where_they_stood = stood_in.join("qgdata").exists();
 
     // Stop the Host wherever `start` put it. If it put it in the wrong
     // place, `stop` above looked in the right one and found nothing, and
@@ -107,23 +109,96 @@ fn a_relative_data_folder_is_where_the_person_stood_not_beside_the_program() {
     assert!(started.status.success(), "`start` did not exit cleanly:\n{out}");
     // Said directly, so the test's name is what it checks.
     assert!(
-        where_they_stood,
-        "the Data folder is not in the folder the person stood in. `start` said:\n{out}"
+        beside_the_program,
+        "the Data folder is not beside the program. `start` said:\n{out}"
     );
     assert!(
-        !beside_the_program,
-        "the Data folder was put beside the program instead"
+        !where_they_stood,
+        "the Data folder was put where the person stood instead"
     );
     assert!(
         seen.status.success(),
-        "`status` with the same relative path, from the same folder, does not find the Host:\n{}",
+        "`status` with the same `--data-dir`, from the same folder, does not find the Host:\n{}",
         String::from_utf8_lossy(&seen.stderr)
     );
     assert!(
         stopped.status.success(),
-        "`stop` with the same relative path did not stop it"
+        "`stop` with the same `--data-dir` did not stop it"
     );
     assert!(gone, "the Host is still running after `stop`");
+}
+
+/// `--data-dir` with a path in it is refused: the database is named
+/// relative to the program folder, so the Data folder cannot be anywhere
+/// else.
+#[test]
+fn a_data_folder_that_is_not_a_name_beside_the_program_is_refused() {
+    let install = Install::new("elsewhere", 8801);
+    let ran_in = install.root.join("stood-in");
+    std::fs::create_dir_all(&ran_in).unwrap();
+
+    let absolute = install.root.join("elsewhere");
+    for named in [absolute.to_string_lossy().as_ref(), "../elsewhere"] {
+        let run = install
+            .command(&["start", "--data-dir", named], &ran_in)
+            .output()
+            .unwrap();
+        assert!(
+            !run.status.success(),
+            "`start --data-dir {named}` was not refused:\n{}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("beside the qgateway program"),
+            "the refusal says where the Data folder belongs:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&install.root);
+}
+
+/// Something that is not Qgateway may hold the port. `status` must say so
+/// rather than call it a Host, or it would send a person to `stop` a
+/// stranger's program — and it must leave the pid file alone, because the
+/// pid in it may be the only way to find that program.
+#[test]
+fn an_address_that_answers_but_is_not_qgateway_is_not_a_host() {
+    let install = Install::new("stranger", 8803);
+    let data = "data";
+    let data_folder = install.program_folder().join(data);
+    std::fs::create_dir_all(&data_folder).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let file = data_folder.join(app::host::PID_FILE);
+    std::fs::write(&file, format!("{}\n{address}\n0:0\n", std::process::id())).unwrap();
+
+    let stranger = std::thread::spawn(move || {
+        // Accept one connection and close it without speaking HTTP.
+        let (_stream, _) = listener.accept().unwrap();
+    });
+
+    let seen = install
+        .command(&["status", "--data-dir", data], &install.root)
+        .output()
+        .unwrap();
+    stranger.join().unwrap();
+    let left_alone = file.exists();
+    let _ = std::fs::remove_dir_all(&install.root);
+
+    assert!(
+        !seen.status.success(),
+        "status does not call a stranger a Host:\n{}",
+        String::from_utf8_lossy(&seen.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&seen.stderr).contains("not Qgateway"),
+        "status names the stranger:\n{}",
+        String::from_utf8_lossy(&seen.stderr)
+    );
+    assert!(
+        left_alone,
+        "the pid file is left alone: the pid may be the only way to find the stranger"
+    );
 }
 
 /// Reads one stream on its own thread, so two streams cannot stall each
@@ -170,7 +245,7 @@ impl Install {
     fn new(name: &str, port: u16) -> Self {
         let root = std::env::temp_dir().join(format!("qgateway-launch-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("program").join("storage").join("app")).unwrap();
+        std::fs::create_dir_all(root.join("program")).unwrap();
         copy_folder(Path::new(env!("CARGO_MANIFEST_DIR")).join("public"), &root, "public");
         copy_folder(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("resources"),
@@ -182,6 +257,11 @@ impl Install {
         // nothing here copies the real `.env`.
         std::fs::write(root.join("program").join(".env"), boot_env(port)).unwrap();
         Self { root }
+    }
+
+    /// The folder the program file sits in: where `--data-dir` resolves.
+    fn program_folder(&self) -> PathBuf {
+        self.root.join("program")
     }
 
     /// A command of the installed program, run from `from`.
@@ -197,7 +277,7 @@ impl Install {
     }
 
     /// Whether `qgateway status` reports a Host, asked from the program's
-    /// folder with an absolute path.
+    /// folder with the Data folder's name.
     fn running(&self, data: &str) -> bool {
         self.command(&["status", "--data-dir", data], &self.root)
             .output()
@@ -234,8 +314,7 @@ impl Install {
     }
 
     /// Make sure no Host this install started is left running, wherever a
-    /// relative `--data-dir` may have put its pid file: where the person
-    /// stood, or beside the program. Says whether any is still running.
+    /// Data folder may have been put. Says whether any is still running.
     fn stop_whatever_is_running(&self, name: &str) -> bool {
         let mut none_left = true;
         for folder in [

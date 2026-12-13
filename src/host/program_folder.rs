@@ -1,16 +1,15 @@
-//! Where the qgateway program lives, and what a relative path on its
-//! command line means.
+//! Where the qgateway program lives, and where its Data folder is.
 //!
 //! The framework reads `.env`, and every relative path inside it, from the
-//! folder a process starts in. So the process that will read the settings
-//! has to start in the program's own folder. A person may run the program
-//! from anywhere else, and a relative path they type means the folder they
-//! are standing in. These two keep both true at once.
+//! folder a process starts in. The database is named relative to that
+//! folder, so the Data folder must sit beside the program, and every
+//! process that reads the settings has to start there. One install is one
+//! folder: the program, its `.env`, and its Data folder in it.
 
 use std::path::{Path, PathBuf};
 
 /// The folder the qgateway program file sits in. It holds `.env`, and the
-/// Host is started from it, wherever `qgateway start` was run.
+/// Data folder sits in it.
 pub fn program_folder() -> std::io::Result<PathBuf> {
     let exe = std::env::current_exe()?;
     exe.parent()
@@ -20,11 +19,9 @@ pub fn program_folder() -> std::io::Result<PathBuf> {
 
 /// Move this process to the program folder, before any setting is read.
 ///
-/// A relative path on the command line meant the folder the person stood
-/// in, so that folder is remembered first: the `start` command resolves
-/// `--data-dir` against it through [`data_folder`]. It is held in the
-/// environment because the command runs inside the framework, which reads
-/// the arguments itself and cannot be handed others.
+/// Every Lifecycle command that touches the install runs there, so the
+/// `.env` is found and the database's relative path resolves to the same
+/// folder no matter where the person stood.
 ///
 /// # Safety
 ///
@@ -33,86 +30,63 @@ pub fn program_folder() -> std::io::Result<PathBuf> {
 /// it is undefined behaviour. `main` calls this before `Application::run`
 /// builds a runtime, which is the only place it may be called from.
 pub unsafe fn enter_program_folder() -> std::io::Result<PathBuf> {
-    let stood_in = std::env::current_dir()?;
     let program = program_folder()?;
     std::env::set_current_dir(&program)?;
-
-    // SAFETY: the caller is on the process's first lines, so no other
-    // thread exists to read the environment while it changes.
-    unsafe { std::env::set_var(STOOD_IN, &stood_in) };
     Ok(program)
 }
 
-/// Where the person stood when they ran `qgateway start`.
-pub const STOOD_IN: &str = "QGATEWAY_STOOD_IN";
-
-/// The Data folder `--data-dir` named. A relative path is against the
-/// folder the person stood in, not against the program folder that
-/// `qgateway start` moved to.
-pub fn data_folder(data_dir: &str) -> PathBuf {
-    let named = PathBuf::from(data_dir);
-    if named.is_absolute() {
-        return named;
+/// The Data folder `--data-dir` named: a folder name inside the program's
+/// folder. Anything else is refused, because the database's relative path
+/// in the `.env` can only resolve beside the program.
+pub fn data_folder(data_dir: &str) -> std::io::Result<PathBuf> {
+    let named = Path::new(data_dir);
+    if named.is_absolute()
+        || named
+            .components()
+            .any(|part| part == std::path::Component::ParentDir || part == std::path::Component::RootDir)
+    {
+        return Err(std::io::Error::other(
+            "--data-dir is the name of a folder beside the qgateway program, not a path \
+             elsewhere: the database is named relative to the program's own folder",
+        ));
     }
-    match std::env::var_os(STOOD_IN) {
-        Some(stood_in) => PathBuf::from(stood_in).join(named),
-        // Nothing moved this process: `start` was run through the library,
-        // as a test does, and the current folder is where the caller is.
-        None => named,
-    }
+    program_folder().map(|program| program.join(named))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// `STOOD_IN` is read from the process environment, which tests share,
-    /// so each test that touches it puts back whatever was there.
-    fn with_stood_in(value: Option<&str>, run: impl FnOnce()) {
-        let saved = std::env::var_os(STOOD_IN);
-        // SAFETY: tests in this module set and remove `STOOD_IN` one at a
-        // time; no other thread reads it while `run` is on the stack.
-        unsafe {
-            match value {
-                Some(value) => std::env::set_var(STOOD_IN, value),
-                None => std::env::remove_var(STOOD_IN),
-            }
-        }
-        run();
-        unsafe {
-            match saved {
-                Some(saved) => std::env::set_var(STOOD_IN, saved),
-                None => std::env::remove_var(STOOD_IN),
-            }
-        }
+    /// A name is taken as a folder beside the program.
+    #[test]
+    fn a_name_is_a_folder_beside_the_program() {
+        let folder = data_folder("data").unwrap();
+        assert_eq!(
+            folder,
+            program_folder().unwrap().join("data"),
+            "the Data folder sits beside the program"
+        );
     }
 
+    /// A path that would put the Data folder somewhere the database's
+    /// relative URL cannot reach is refused.
     #[test]
-    fn an_absolute_data_folder_is_taken_as_it_is() {
+    fn a_path_outside_the_program_folder_is_refused() {
         let absolute = if cfg!(windows) {
             r"C:\elsewhere\data"
         } else {
             "/elsewhere/data"
         };
-
-        with_stood_in(None, || assert_eq!(data_folder(absolute), PathBuf::from(absolute)));
+        assert!(data_folder(absolute).is_err(), "an absolute path is refused");
+        assert!(data_folder("../elsewhere").is_err(), "a parent folder is refused");
+        assert!(data_folder("a/../data").is_err(), "a parent inside a name is refused");
     }
 
+    /// A name with a separator is still only a name: subfolders are the
+    /// Data folder's own business, not the command line's.
     #[test]
-    fn a_relative_data_folder_is_against_where_the_person_stood() {
-        let stood_in = if cfg!(windows) {
-            r"C:\where\i\stood"
-        } else {
-            "/where/i/stood"
-        };
-
-        with_stood_in(Some(stood_in), || {
-            assert_eq!(data_folder("qgdata"), PathBuf::from(stood_in).join("qgdata"));
-        });
-    }
-
-    #[test]
-    fn with_nothing_remembered_a_relative_data_folder_is_against_the_current_folder() {
-        with_stood_in(None, || assert_eq!(data_folder("qgdata"), PathBuf::from("qgdata")));
+    fn a_nested_name_is_taken_as_a_nested_folder_beside_the_program() {
+        let folder = data_folder("one/two").unwrap();
+        assert_eq!(folder, program_folder().unwrap().join("one").join("two"));
     }
 }

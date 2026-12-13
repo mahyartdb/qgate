@@ -35,8 +35,11 @@ pub fn a_closed_address() -> String {
 
 /// Write a well-formed pid file: a pid, an address, and when the process
 /// with that pid started. `status` trusts the address and `stop` trusts
-/// the start time, so a file without all three is refused.
+/// the start time, so a file without all three is refused. Creates the
+/// folder: `folder_beside_the_program` removes it, and a test may write
+/// into a folder that nothing has made yet.
 pub fn write_pid_file(dir: &Path, pid: u32, address: &str, started: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
     let file = dir.join(app::host::PID_FILE);
     std::fs::write(&file, format!("{pid}\n{address}\n{started}\n")).unwrap();
     file
@@ -100,11 +103,19 @@ pub fn fake_qgateway_on_a_free_port() -> FakeQgateway {
     }
 }
 
+/// A Data folder beside the program folder. In the harness the program is
+/// the test binary, so this is a folder named after the test, beside it.
+pub fn folder_beside_the_program(name: &str) -> PathBuf {
+    let beside = std::env::current_exe().unwrap().parent().unwrap().join(name);
+    let _ = std::fs::remove_dir_all(&beside);
+    beside
+}
+
 /// One fake Host, answering on one port, with the pid file pointing at
 /// exactly that port, held for the whole test. The start time in the file
 /// is not any process's: `find` never reads it.
-pub fn a_host_is_already_there(name: &str, pid: u32) -> (PathBuf, FakeQgateway) {
-    let dir = data_dir(name);
+pub fn a_host_is_already_there_beside_the_program(name: &str, pid: u32) -> (PathBuf, FakeQgateway) {
+    let dir = folder_beside_the_program(name);
     let fake = fake_qgateway_on_a_free_port();
     write_pid_file(&dir, pid, fake.address(), "0:0");
     (dir, fake)
