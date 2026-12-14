@@ -15,3 +15,13 @@ export class ErrorProps extends S.Class<ErrorProps>('ErrorProps')({
         message: S.String,
     }),
 }) {}
+
+/**
+ * The login page takes no props of its own: only the shared ones every
+ * page has, `errors` and `status`. They arrive as `undefined` when there
+ * are none, so the page reads them as optional.
+ */
+export class LoginProps extends S.Class<LoginProps>('LoginProps')({
+    errors: S.optional(S.Record(S.String, S.String)),
+    status: S.optional(S.NullOr(S.String)),
+}) {}

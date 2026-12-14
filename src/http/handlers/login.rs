@@ -1,5 +1,7 @@
 use laravel::auth::Auth;
 use laravel::hash::Password;
+use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::validation::ValidRequest;
 
@@ -18,13 +20,19 @@ pub struct Login {
     password: Password,
 }
 
-/// Log the Owner in.
+/// The login page: the one page a locked Host and a guest both serve.
+#[laravel::auth::page(login)]
+pub async fn show_login() -> Page {
+    inertia::render("Login", props! {})
+}
+
+/// Log the Owner in, and return them to the page they first asked for.
 ///
 /// C8: a login refuses after a fixed number of failures, counted per
 /// Username and address, and the counter clears on success. The failures
 /// are counted, so a person mistyping twice is never locked out by a
 /// bot's thousand attempts.
-pub async fn login(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Result<()> {
+pub async fn login(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Result<Redirect> {
     let limit = Limit::per_minute(5);
     let key = format!("login:{}|{}", login.username, login.request().ip());
 
@@ -37,5 +45,12 @@ pub async fn login(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
 
     rate_limit::clear(&key).await?;
 
-    Ok(())
+    Ok(Redirect::intended(crate::http::handlers::home::show, ()))
+}
+
+/// End the Owner's Session and send them to the login page.
+pub async fn logout(auth: Auth<User>) -> laravel::Result<Redirect> {
+    auth.logout().await?;
+
+    Ok(Redirect::to("/login"))
 }
