@@ -5,57 +5,34 @@
 //! `with_cookies_from`. So every "then" request here names its "if".
 //! That is also how the test stays honest: nothing is remembered that
 //! the response did not really set.
+//!
+//! A login regenerates the Session, so the cookies that name the Owner
+//! are the login response's, never the login page's.
 
-use laravel::db;
+mod common;
+
+use common::owner::*;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
 use app::models::User;
 
-const USERNAME: &str = "admin";
-const PASSWORD: &str = "open sesame";
-
-fn console_origin() -> String {
-    let server = &laravel::config().server;
-    format!("http://{}:{}", server.host, server.port)
-}
-
-fn login_body(password: &str) -> String {
-    serde_json::json!({ "username": USERNAME, "password": password }).to_string()
-}
-
-async fn make_the_owner() {
-    let password = laravel::hash::make(PASSWORD).await.unwrap();
-    let name = USERNAME;
-    let email = format!("{USERNAME}@qgateway.local");
-    let now = laravel::now();
-    db::query!(
-        "INSERT INTO users (name, username, email, password, created_at, updated_at) \
-         VALUES ({name}, {name}, {email}, {password}, {now}, {now})"
-    )
-    .statement()
-    .await
-    .unwrap();
-}
-
 /// Log in as the Owner, carrying the cookies the first page set, as a
 /// browser would.
-async fn log_in(app: &Application, cookies_from: &TestResponse) -> TestResponse {
+async fn log_in(app: &Application, cookies_from: &TestResponse, password: &str) -> TestResponse {
     app.post("/login")
         .with_cookies_from(cookies_from)
+        .from("/login")
         .header("Origin", console_origin())
         .header("Content-Type", "application/json")
-        .body(login_body(PASSWORD))
+        .body(login_body(password))
         .await
 }
 
 /// The login page is a page a guest can open.
 #[laravel::test]
 async fn a_guest_can_open_the_login_page(app: Application) {
-    let response = app.get("/login").await;
-
-    response.assert_ok();
-    response.assert_inertia();
+    app.get("/login").await.assert_ok().assert_inertia();
 }
 
 /// The home page is the Owner's: a guest asking for it is sent to the
@@ -71,11 +48,11 @@ async fn a_guest_asking_for_the_home_page_is_sent_to_login(app: Application) {
 /// are the same. The test gains a second protected page when one exists.
 #[laravel::test]
 async fn login_lands_the_owner_on_the_home_page(app: Application) {
-    make_the_owner().await;
+    make_the_owner_with_a_vault(PASSWORD).await;
     let sent_away = app.get("/").await;
     sent_away.assert_redirect_to("/login");
 
-    log_in(&app, &sent_away)
+    log_in(&app, &sent_away, PASSWORD)
         .await
         .assert_redirect_to("/")
         .assert_authenticated();
@@ -84,9 +61,9 @@ async fn login_lands_the_owner_on_the_home_page(app: Application) {
 /// A logged-in Owner sees the home page.
 #[laravel::test]
 async fn a_logged_in_owner_sees_the_home_page(app: Application) {
-    make_the_owner().await;
-    let login_page = app.get("/login").await;
-    let logged_in = log_in(&app, &login_page).await;
+    make_the_owner_with_a_vault(PASSWORD).await;
+    let page = app.get("/login").await;
+    let logged_in = log_in(&app, &page, PASSWORD).await;
 
     let home = app.get("/").with_cookies_from(&logged_in).await;
 
@@ -104,9 +81,9 @@ async fn a_logged_in_owner_sees_the_home_page(app: Application) {
 /// page: they have no business on a login form.
 #[laravel::test]
 async fn a_logged_in_owner_is_sent_away_from_the_login_page(app: Application) {
-    make_the_owner().await;
-    let login_page = app.get("/login").await;
-    let logged_in = log_in(&app, &login_page).await;
+    make_the_owner_with_a_vault(PASSWORD).await;
+    let page = app.get("/login").await;
+    let logged_in = log_in(&app, &page, PASSWORD).await;
 
     app.get("/login")
         .with_cookies_from(&logged_in)
@@ -118,13 +95,14 @@ async fn a_logged_in_owner_is_sent_away_from_the_login_page(app: Application) {
 /// the logout set, is a guest's.
 #[laravel::test]
 async fn logging_out_ends_the_session(app: Application) {
-    make_the_owner().await;
-    let login_page = app.get("/login").await;
-    let logged_in = log_in(&app, &login_page).await;
+    make_the_owner_with_a_vault(PASSWORD).await;
+    let page = app.get("/login").await;
+    let logged_in = log_in(&app, &page, PASSWORD).await;
 
     let logged_out = app
         .post("/logout")
         .with_cookies_from(&logged_in)
+        .from("/")
         .header("Origin", console_origin())
         .header("Content-Type", "application/json")
         .body("{}")
@@ -141,6 +119,7 @@ async fn logging_out_ends_the_session(app: Application) {
 #[laravel::test]
 async fn a_guest_cannot_log_out(app: Application) {
     app.post("/logout")
+        .from("/")
         .header("Origin", console_origin())
         .header("Content-Type", "application/json")
         .body("{}")
@@ -152,15 +131,10 @@ async fn a_guest_cannot_log_out(app: Application) {
 /// to show them, and gives no Session.
 #[laravel::test]
 async fn a_wrong_password_stays_on_the_login_page(app: Application) {
-    make_the_owner().await;
-    let login_page = app.get("/login").await;
+    make_the_owner_with_a_vault(PASSWORD).await;
+    let page = app.get("/login").await;
 
-    app.post("/login")
-        .with_cookies_from(&login_page)
-        .from("/login")
-        .header("Origin", console_origin())
-        .header("Content-Type", "application/json")
-        .body(login_body("wrong"))
+    log_in(&app, &page, "not the password")
         .await
         .assert_redirect_back_with_errors(&["username"])
         .assert_guest();

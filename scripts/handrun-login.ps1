@@ -5,9 +5,9 @@
 #
 # Usage: handrun-login.ps1 -Install <folder holding qgate.exe>
 #
-# The install must already be set up (init has run) and no Host may be
-# running: reset-password refuses while one is. This script resets the
-# password so it knows one, starts the Host, logs in, and stops it.
+# The install must NOT be set up: this script runs `init --data-dir data`
+# first, and logs in with the Setup password that `init` printed. No Host
+# may be running. It stops the Host at the end.
 #
 # Every command is run through Start-Process and waited on by its own
 # handle, so nothing here waits on the detached Host. Results go to a log
@@ -57,11 +57,16 @@ if (@(Get-CimInstance Win32_Process -Filter "Name='qgate.exe'").Count -gt 0) {
 }
 
 try {
-    $r = Run 'reset-password --data-dir data'
-    Say "reset-password: exit $($r.Code)"
+    # `init` makes the Owner, seals the data key, and prints the Setup
+    # password once. That printed password is the one the login below
+    # uses: it must open the vault `init` sealed.
+    $r = Run 'init --data-dir data'
+    Say "init: exit $($r.Code)"
     if ($r.Code -ne 0) { throw ($r.Err -join "`n") }
     $password = ($r.Out | Where-Object { $_ -match '^Setup password: ' }) -replace '^Setup password: ', ''
-    Say "  a new Setup password was issued (not written to this log)"
+    if (-not $password) { throw "init did not print a Setup password" }
+    Say "  init printed a Setup password (kept in a file, not this log)"
+    $password | Set-Content (Join-Path $root 'handrun-password.txt') -NoNewline
 
     $r = Run 'start --data-dir data'
     Say "start: exit $($r.Code)"
@@ -129,6 +134,6 @@ try {
     $deadline = (Get-Date).AddSeconds(10)
     while ((Get-Date) -lt $deadline -and @(Get-CimInstance Win32_Process -Filter "Name='qgate.exe'").Count -gt 0) { Start-Sleep -Milliseconds 100 }
     Say "qgate processes left: $(@(Get-CimInstance Win32_Process -Filter "Name='qgate.exe'").Count)"
-    Remove-Item "$root\o.txt", "$root\e.txt" -Force -ErrorAction SilentlyContinue
+    Remove-Item "$root\o.txt", "$root\e.txt", "$root\handrun-password.txt" -Force -ErrorAction SilentlyContinue
     Get-Content $logFile
 }

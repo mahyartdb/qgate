@@ -1,9 +1,12 @@
-//! Shared by the Lifecycle command tests: `lifecycle.rs` and `start.rs`.
+//! Shared by the integration tests: the Lifecycle command suites, and
+//! the login suites through `owner`.
 //!
-//! Each integration test file is its own crate, so anything both need
-//! lives here. `mod common;` in each file brings it in.
+//! Each integration test file is its own crate, so anything several
+//! need lives here. `mod common;` in each file brings it in.
 
 #![allow(dead_code)]
+
+pub mod owner;
 
 use std::path::{Path, PathBuf};
 

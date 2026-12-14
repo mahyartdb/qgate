@@ -11,6 +11,7 @@ pub mod routes;
 #[path = "../database/seeders/mod.rs"]
 pub mod seeders;
 pub mod testing;
+pub mod vault;
 
 pub use app::{configure, create};
 pub use host::enter_program_folder;

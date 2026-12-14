@@ -54,10 +54,31 @@ tests = [
     "the_data_folder_is_beside_the_program_from_any_folder_the_person_stands_in",
     "a_data_folder_that_is_not_a_name_beside_the_program_is_refused",
     "reset_password_and_backup_on_a_real_install",
+    "reset_password_asks_and_a_no_changes_nothing",
     "reset_password_and_backup_refuse_while_the_host_is_running",
+    "a_sealed_data_key_opens_again_with_the_same_password",
+    "a_wrong_password_does_not_open_it",
+    "two_wraps_of_the_same_key_differ",
+    "the_stored_form_holds_neither_the_password_nor_the_data_key",
+    "the_stored_form_carries_its_own_salt_and_cost",
+    "a_tampered_seal_does_not_open",
+    "deriving_is_repeatable_for_one_password_and_salt",
+    "a_wrapped_key_survives_being_stored_as_the_table_holds_it",
+    "a_stored_cost_argon2_rejects_gives_no_wrapped_key",
+    "the_table_exists_with_the_vault_s_columns",
+    "a_data_key_row_reads_back_as_it_was_written",
+    "a_second_wrapped_data_key_is_refused_by_the_table",
+    "a_credential_may_share_the_data_key_s_name",
+    "a_credential_row_leaves_the_key_s_columns_empty",
+    "the_cost_is_256_mib_and_two_passes",
+    "a_data_key_is_the_cipher_s_key_size_and_fresh_each_time",
+    "a_derived_key_is_the_cipher_s_key_size",
+    "the_password_and_the_data_key_are_in_no_row",
+    "the_data_key_is_not_in_the_row_or_the_database_file",
+    "the_login_page_s_props_carry_no_password",
     "an_address_that_answers_but_is_not_qgateway_is_not_a_host",
 ]
-note = "Milestone one: init, start, stop, status, reset-password, backup, login. Done on Windows: init, start, stop, status, reset-password, backup, the Guard, and the login route. init creates the Data folder beside the program, writes the boot .env there, runs the Migrations through the framework's own migrate command as a child, and creates the Owner over a connection it opens itself; the whole chain runs against the real binary in tests/init_fresh.rs. reset-password issues a new Setup password and backup copies the database with VACUUM INTO; both refuse while a Host runs, and both are tested against the real binary in tests/reset_backup.rs. --data-dir is the name of a folder beside the program on every Lifecycle command; main moves each of them there before any setting is read. The Guard refuses a foreign Origin, Origin null, a cross-site Sec-Fetch-Site, a non-JSON body and a WebSocket upgrade on every Console route, in tests/guard.rs. login takes the Username and Password, logs the Owner in, and refuses after five failures a minute, in tests/login.rs. It is tested in the harness only: a login against the real binary has not been run, because a real POST needs the framework's CSRF token and that dance has not been scripted. The login page, the logout and Authenticate on the home page are built, in tests/login_page.rs, and the login was run by hand on Windows 2026-12-14 against the real binary with the CSRF token the Inertia client sends: a guest is served the Login page, the right password serves the home page, logout serves the Login page again, and a write with no token or from a foreign origin is refused with 403. Whether the page's own script runs in a browser has not been watched: the hand-run read the HTML the Host served. Not built: the vault and its lock, so the Host does not yet boot locked, Menu, Settings, Log, Console. The Linux half of start and stop is written and has never been compiled or run. macOS is not built: start and stop refuse there. Earlier proven: pages resolve from the app crate; a server-only tick does not run under test; CORS is closed."
+note = "Milestone one: init, start, stop, status, reset-password, backup, login, the vault. Done on Windows: init, start, stop, status, reset-password, backup, the Guard, the login route, the login page, and the vault. init creates the Data folder beside the program, writes the boot .env there, runs the Migrations through the framework's own migrate command as a child, creates the Owner, and seals a random 256-bit data key with the Setup password (Argon2id, 256 MiB, two passes); the whole chain runs against the real binary in tests/init_fresh.rs, which opens the stored key with the password init printed. reset-password issues a new Setup password and a NEW data key (it asks, or takes --forget-credentials), because the new Password cannot unwrap a key sealed with the old; backup copies the database with VACUUM INTO; both refuse while a Host runs, and both are tested against the real binary in tests/reset_backup.rs. The Host boots locked: the vault service holds the unwrapped key in memory only, the lock middleware (src/http/middleware/the_lock.rs, behind Authenticate on the Owner's pages) redirects to the login page while the key is absent, and a restored Session after a restart is not enough; tests/vault_lock.rs proves lock -> login opens -> restart-style lock -> Password opens again. The canary rule is pinned in tests/canary.rs: the Password and the data key appear in no row, no database file, and no page body. --data-dir is the name of a folder beside the program on every Lifecycle command; main moves each of them there before any setting is read. The Guard refuses a foreign Origin, Origin null, a cross-site Sec-Fetch-Site, a non-JSON body and a WebSocket upgrade on every Console route, in tests/guard.rs. Not built: the pages a locked Owner first sees after login (a Menu), Settings, Log, Console. The Linux half of start and stop is written and has never been compiled or run. macOS is not built: start and stop refuse there. Earlier proven: pages resolve from the app crate; a server-only tick does not run under test; CORS is closed."
 owner_commit = ""
 
 [[capability]]

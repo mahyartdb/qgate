@@ -27,3 +27,16 @@ pub fn configure() -> ApplicationBuilder {
         ])
         .refresh_database()
 }
+
+/// Put the vault back the way a restart leaves it: locked, with every
+/// Session untouched.
+///
+/// A test cannot end its own process, so this stands in for one. It
+/// drops the unwrapped data key and changes nothing else, which is all a
+/// restart does to the vault: the Session rows in the database outlive
+/// the process that unwrapped the key.
+pub async fn restart_the_host() {
+    let vault: laravel::container::Inject<crate::vault::Vault> =
+        laravel::resolve().await.expect("the Vault service is registered");
+    vault.lock();
+}

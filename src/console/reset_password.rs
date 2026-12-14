@@ -4,12 +4,13 @@ use laravel::config::database::{ConnectionConfig, SqliteJournalMode, SqliteOptio
 use laravel::console::{Console, command};
 use laravel::container::Inject;
 use laravel::db::DatabaseManager;
-use laravel::prelude::*;
+use laravel::prelude::ErrorContext as _;
 
 use crate::console::init::{DATABASE_FILE, OWNER_USERNAME};
 use crate::host::{PID_FILE, data_folder};
 
-/// Issue a new Setup password for the one Owner.
+/// Issue a new Setup password for the one Owner, and with it a new data
+/// key.
 ///
 /// The Password is the one thing that cannot be recovered from the Data
 /// folder, so this runs only where the person is: a local terminal. It
@@ -17,16 +18,21 @@ use crate::host::{PID_FILE, data_folder};
 /// of the database (DESIGN.md §5), and a Password set here while a Host
 /// still served the old one would say one thing and mean another.
 ///
-/// There is no vault yet (milestone one), so the Setup password is the
-/// Owner's Password: the hash in the `users` table is replaced, and the
-/// new password is shown once. When the vault exists, this command also
-/// re-wraps the data key, which means every Credential must be entered
-/// again; it will say so then.
+/// The new Password cannot unwrap a data key sealed with the old one:
+/// that is the whole point of the seal. So this makes a new data key
+/// under the new Password, and every Credential sealed with the old key
+/// becomes unreadable and must be entered again. It says so, and asks,
+/// before it changes anything. Without the ask, a person who mistyped a
+/// command would lose every Credential they have stored.
 #[command("reset-password")]
 pub async fn reset_password(
     /// The name of the Data folder, beside the program.
     #[arg(long, value_name = "NAME")]
     data_dir: String,
+    /// Seal a new data key without asking. For scripts: a run like this
+    /// still makes every Credential unreadable.
+    #[arg(long)]
+    forget_credentials: bool,
     console: &mut Console,
     manager: Inject<DatabaseManager>,
 ) -> laravel::Result<u8> {
@@ -75,8 +81,41 @@ pub async fn reset_password(
         return Ok(2);
     }
 
+    // The ask, before anything is changed. A Credential may not exist
+    // yet, but the person is the only one who knows, and a run that says
+    // nothing costs them nothing.
+    if !forget_credentials
+        && !console
+            .confirm(
+                "The data key will be replaced, and every Credential Qgateway has \
+                 stored becomes unreadable until you enter it again. Go on?",
+            )
+            .default(false)
+            .await?
+    {
+        console.info("Nothing was changed.");
+        return Ok(0);
+    }
+
+    // The new Password, and a data key sealed with it. Both are made
+    // before either is written, so a failure here changes nothing.
     let setup_password = laravel::str::password(20);
     let hash = laravel::hash::make(&setup_password).await?;
+    let wrapped = tokio::task::spawn_blocking({
+        let password = setup_password.clone();
+        move || crate::vault::wrap(&crate::vault::data_key(), password.as_bytes())
+    })
+    .await
+    .map_err(|error| laravel::Error::msg(format!("the data key could not be sealed: {error}")))?;
+
+    let sealed = wrapped.sealed.clone();
+    let salt = wrapped.salt.clone();
+    let numbers = wrapped.cost_numbers();
+    let (m_cost, t_cost, p_cost) = (i64::from(numbers.0), i64::from(numbers.1), i64::from(numbers.2));
+    let kind = "data_key";
+    let name = OWNER_USERNAME;
+    let now = laravel::now();
+
     connection
         .query("UPDATE users SET password = ? WHERE username = ?")
         .bind(hash.as_str())
@@ -85,12 +124,40 @@ pub async fn reset_password(
         .await
         .context("cannot save the new Password")?;
 
+    // One row of this kind: the old wrapped key is replaced, not added
+    // to, so nothing stale is left beside the new one.
+    connection
+        .query("DELETE FROM secrets WHERE kind = ?")
+        .bind(kind)
+        .statement()
+        .await?;
+    connection
+        .query(
+            "INSERT INTO secrets (kind, name, sealed, salt, m_cost, t_cost, p_cost, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(kind)
+        .bind(name)
+        .bind(&sealed)
+        .bind(&salt)
+        .bind(m_cost)
+        .bind(t_cost)
+        .bind(p_cost)
+        .bind(&now)
+        .bind(&now)
+        .statement()
+        .await
+        .context("cannot store the sealed data key")?;
+
     console.line(format!("Setup password: {setup_password}"));
     console.new_line();
     console.line(format!(
         "Log in with username `{OWNER_USERNAME}` and this password, then set your own."
     ));
     console.line("It is shown once and is not stored anywhere in plain text.");
+    console.line(
+        "Every Credential Qgateway had stored is unreadable now. Enter it again to seal it under the new Password.",
+    );
 
     Ok(0)
 }

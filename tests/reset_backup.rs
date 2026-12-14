@@ -51,7 +51,16 @@ impl Install {
     }
 
     fn run(&self, arguments: &[&str]) -> (bool, String, String) {
-        let mut child = self.command(arguments).spawn().unwrap();
+        self.run_with_stdin(arguments, "")
+    }
+
+    /// Run a command with `stdin` as its input, for a command that asks.
+    fn run_with_stdin(&self, arguments: &[&str], stdin: &str) -> (bool, String, String) {
+        let mut command = self.command(arguments);
+        command.stdin(std::process::Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        use std::io::Write as _;
+        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
         let deadline = std::time::Instant::now() + LIMIT;
         while child.try_wait().unwrap().is_none() {
             if std::time::Instant::now() >= deadline {
@@ -116,9 +125,10 @@ fn reset_password_and_backup_on_a_real_install() {
     assert!(!first.is_empty(), "init printed a Setup password:\n{out}");
     let hash_before = install.database_bytes();
 
-    // reset-password replaces the hash, so the old password is gone and
-    // the new one is not stored as shown.
-    let (ok, out, err) = install.run(&["reset-password", "--data-dir", "data"]);
+    // reset-password replaces the hash and the sealed data key, so the
+    // old password is gone, the new one is not stored as shown, and the
+    // key it seals opens with the new password.
+    let (ok, out, err) = install.run(&["reset-password", "--forget-credentials", "--data-dir", "data"]);
     assert!(ok, "reset-password failed:\n{out}\n{err}");
     let second = Install::password_shown(&out);
     assert!(!second.is_empty(), "reset-password printed a Setup password:\n{out}");
@@ -132,6 +142,47 @@ fn reset_password_and_backup_on_a_real_install() {
     assert!(
         contains_bytes(&hash_after, b"$2y$"),
         "the new Password is stored as a bcrypt hash"
+    );
+
+    // The new Setup password opens the data key `reset-password` sealed.
+    // Read the install's own database for it, as `init_fresh` does, and
+    // open the key with the password that was printed.
+    let (sealed, salt) = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let manager = laravel::db::DatabaseManager::new(
+            &laravel::config::database::Database::default(),
+            install.program_folder().clone(),
+        );
+        let connection = manager
+            .connect(laravel::config::database::ConnectionConfig::sqlite(
+                laravel::config::database::SqliteOptions::new()
+                    .filename(install.program_folder().join("data").join("qgateway.sqlite"))
+                    .read_only(true),
+            ))
+            .expect("open the install's database to read the vault back");
+        let kind = "data_key";
+        let row = connection
+            .query("SELECT sealed, salt FROM secrets WHERE kind = ?")
+            .bind(kind)
+            .select_one()
+            .await
+            .unwrap()
+            .expect("reset-password stored a wrapped data key");
+        (
+            row.try_get::<String>("sealed").unwrap(),
+            row.try_get::<Vec<u8>>("salt").unwrap(),
+        )
+    });
+    assert!(
+        !contains_bytes(sealed.as_bytes(), second.as_bytes()),
+        "the stored seal does not hold the new Setup password"
+    );
+    // Deriving and opening is pure CPU, so no runtime is needed here.
+    let opened_with = app::vault::WrappedKey::from_stored(sealed, salt, (&app::vault::cost()).into())
+        .map(|wrapped| app::vault::open(&wrapped, second.as_bytes()).is_some())
+        .expect("the stored cost is one Argon2 accepts");
+    assert!(
+        opened_with,
+        "the new Setup password opens the data key reset-password sealed"
     );
 
     // A Backup is a file in the Data folder, named with the Version.
@@ -169,6 +220,34 @@ fn reset_password_and_backup_on_a_real_install() {
         .map(|entry| entry.unwrap())
         .collect();
     assert_eq!(made.len(), 2, "a second Backup is a second file");
+
+    let _ = std::fs::remove_dir_all(&install.root);
+}
+
+/// The ask: without the flag, `reset-password` says what it will do and
+/// takes an answer. A "no" changes nothing at all — not the Password, not
+/// the sealed key — and reports that nothing was changed.
+#[test]
+fn reset_password_asks_and_a_no_changes_nothing() {
+    let install = Install::new("asking");
+
+    let (ok, out, err) = install.run(&["init", "--data-dir", "data"]);
+    assert!(ok, "init failed:\n{out}\n{err}");
+    let hash_before = install.database_bytes();
+
+    // The command is given "n" on its stdin. Its stdout and stderr are
+    // captured to files by the runner, so a prompt cannot hang this test.
+    let (ok, out, err) = install.run_with_stdin(&["reset-password", "--data-dir", "data"], "n\n");
+    assert!(ok, "a declined reset is not an error:\n{out}\n{err}");
+    assert!(
+        err.contains("Nothing was changed") || out.contains("Nothing was changed"),
+        "it says so:\n{out}\n{err}"
+    );
+    assert_eq!(
+        install.database_bytes(),
+        hash_before,
+        "a no changes nothing in the database"
+    );
 
     let _ = std::fs::remove_dir_all(&install.root);
 }

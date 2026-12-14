@@ -100,6 +100,69 @@ fn init_setups_up_a_fresh_install_where_there_is_no_env_at_all() {
         "the Setup password is stored as a bcrypt hash"
     );
 
+    // The vault: `init` sealed a data key with the Setup password it
+    // printed. Open the install's real database and prove that this
+    // exact Password unwraps what `init` stored, and that another does
+    // not. This is the chain a person depends on: the words on the
+    // screen are the only way in.
+    let manager =
+        laravel::db::DatabaseManager::new(&laravel::config::database::Database::default(), install.root.clone());
+    let connection = manager
+        .connect(laravel::config::database::ConnectionConfig::sqlite(
+            laravel::config::database::SqliteOptions::new()
+                .filename(&database)
+                .read_only(true),
+        ))
+        .expect("open the install's database to read the vault back");
+    let (sealed, sealed_holds_the_password, opened_with, opened_with_another) =
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let kind = "data_key";
+            let row = connection
+                .query("SELECT sealed, salt, m_cost, t_cost, p_cost FROM secrets WHERE kind = ?")
+                .bind(kind)
+                .select_one()
+                .await
+                .unwrap()
+                .expect("init stored the wrapped data key");
+            let sealed: String = row.try_get("sealed").unwrap();
+            let wrapped = app::vault::WrappedKey::from_stored(
+                sealed.clone(),
+                row.try_get::<Vec<u8>>("salt").unwrap(),
+                app::vault::CostNumbers(
+                    u32::try_from(row.try_get::<i64>("m_cost").unwrap()).unwrap(),
+                    u32::try_from(row.try_get::<i64>("t_cost").unwrap()).unwrap(),
+                    u32::try_from(row.try_get::<i64>("p_cost").unwrap()).unwrap(),
+                ),
+            )
+            .expect("the stored cost is one Argon2 accepts");
+
+            // Two derivations, each slow on purpose: off this thread.
+            let with_the_password = tokio::task::spawn_blocking({
+                let wrapped = wrapped.clone();
+                let password = setup_password.clone();
+                move || app::vault::open(&wrapped, password.as_bytes()).is_some()
+            });
+            let with_another = tokio::task::spawn_blocking({
+                let password = String::from("not the password");
+                move || app::vault::open(&wrapped, password.as_bytes()).is_some()
+            });
+            let (with_the_password, with_another) = tokio::join!(with_the_password, with_another);
+
+            (
+                sealed.clone(),
+                sealed.contains(&setup_password),
+                with_the_password.unwrap(),
+                with_another.unwrap(),
+            )
+        });
+
+    assert!(opened_with, "the Setup password init printed opens the key init sealed");
+    assert!(!opened_with_another, "and another password does not");
+    assert!(
+        !sealed_holds_the_password,
+        "the stored row does not hold the Setup password: {sealed}"
+    );
+
     // A second `init` for the same install is refused: the `.env` is there
     // now, and the Owner exists. Nothing changes.
     let second = install

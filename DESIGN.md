@@ -300,11 +300,10 @@ A Setting that cannot apply live (port, bind) says "takes effect after restart" 
 
 The vault:
 
-- A random 32-byte **data key**, generated at `init`.
-- Wrapped with the Owner's Password: Argon2id for the Password, the derived key seals the data key with AES-256-GCM (the framework's `laravel::crypt`, `APP_CIPHER=AES-256-GCM`).
+- A random 32-byte **data key**, generated at `init`, sealed with the Owner's Password: Argon2id for the Password (256 MiB, two passes, measured at 305 ms per derivation on the development machine) and AES-256-GCM for the seal (the framework's `laravel::crypt`, `APP_CIPHER=AES-256-GCM`). The cost travels with each wrapped key, so raising it does not stop old rows from opening.
 - The wrapped key lives in the `secrets` table. Every Credential in that table is sealed with the data key.
-- The Host boots **locked**: it serves the login page and static files, and nothing else. Logging in unwraps the data key; only then do Dependencies start, the queue runs, and the Interface answers.
-- Changing the Password re-wraps. Losing it means the data key is unrecoverable; `qgateway reset-password` issues a new Setup password and you re-enter Credentials. That is stated on the reset page.
+- The Host boots **locked**: it serves the login page and static files, and nothing else. Logging in unwraps the data key, and only then does the Interface answer. The unwrapped key lives only in the memory of the process that unwrapped it, so a restart locks the Host again and the Password is asked once more: a restored Session is not enough.
+- Changing the Password re-wraps. Losing it means the data key is unrecoverable; `qgateway reset-password` issues a new Setup password **and a new data key**, so every Credential must be entered again. It says so and asks before it changes anything. That is stated on the reset page.
 - A wrong Password is a Failure with a generic message. Login is rate limited (§4 and C8).
 
 What this protects: a copied database, a synced folder, a stolen laptop disk without the Password. What it does not protect against: malware running as the Owner while the Host is unlocked, and the mihomo config file (§6). Both are said in the README.

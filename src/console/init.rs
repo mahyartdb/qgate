@@ -145,11 +145,17 @@ pub async fn init(
     }
     console.success("The Migrations ran.");
 
-    // The Owner, over the connection init opened itself, made the default
-    // for this one insert so no configured default connection is needed.
+    // The Owner and the vault, over the connection init opened itself,
+    // made the default for these statements so no configured default
+    // connection is needed.
+    //
+    // Both in one scope, and in this order: the Owner's Password hash
+    // and the sealed data key are made from the same Setup password, and
+    // a login is refused unless both accept it. Sealing is slow on
+    // purpose, one Argon2 derivation.
     manager.add_connection(SETUP_CONNECTION, setup());
     let setup_password = laravel::str::password(20);
-    let owner = manager
+    let made = manager
         .using_connection(SETUP_CONNECTION, async {
             create!(User {
                 name: OWNER_USERNAME,
@@ -157,14 +163,27 @@ pub async fn init(
                 email: format!("{OWNER_USERNAME}@qgateway.local"),
                 password: &setup_password,
             })
+            .await?;
+
+            // Sealing is one Argon2 derivation, pure CPU, so it runs
+            // off the thread that is handling this command.
+            let sealed = tokio::task::spawn_blocking({
+                let password = setup_password.clone();
+                move || crate::vault::wrap(&crate::vault::data_key(), password.as_bytes())
+            })
             .await
+            .map_err(|error| laravel::Error::msg(format!("the data key could not be sealed: {error}")))?;
+
+            crate::vault::store(&sealed).await
         })
         .await;
 
-    if let Err(error) = owner {
+    if let Err(error) = made {
         console.error(format!(
-            "qgateway init: the Owner could not be created: {error}\n  \
-             The tables are there but no Owner. Fix the problem and run init again."
+            "qgateway init: the install could not be finished: {error}\n  \
+             An Owner may have been created with no sealed data key, and such an \
+             install cannot be logged in to. Move the `.env` and the Data folder \
+             aside and run init again."
         ));
         return Ok(2);
     }

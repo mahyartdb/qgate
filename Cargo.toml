@@ -18,6 +18,20 @@ thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net"] }
 tracing = "0.1"
 
+# The vault's data key is wrapped with the Owner's Password: Argon2id
+# derives the wrapping key (DESIGN.md §7). Slow on purpose, so a stolen
+# database cannot be guessed cheaply. Only what the vault uses is
+# enabled: `alloc` for the raw key-derivation call, and `zeroize`, which
+# wipes a derived key from memory once it is used. Not the string
+# password-hash format, not parallel hashing.
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+
+# Random bytes for the vault: 32 for the data key and 16 for each salt
+# (DESIGN.md §7). The framework exposes only a random string, and a data
+# key wants raw bytes. Already pinned in the lockfile through the
+# framework; this makes it a dependency of Qgateway's own.
+getrandom = "0.3"
+
 # `qgateway stop` ends or signals a Host it did not start, and reads when a
 # process began so a reused pid is never signalled by mistake. `std` has
 # neither. Each is declared only for the system that uses it.

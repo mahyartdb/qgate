@@ -50,6 +50,10 @@ _Avoid_: default password, temporary password
 The secret the Owner logs in with. There is no default.
 _Avoid_: passphrase, PIN
 
+**Data key**:
+The random 256-bit key every Credential is sealed with. The Host generates one at `init` and seals it with the Owner's Password; the Host holds it unwrapped in memory only, so a restart locks the vault until the Password is given again.
+_Avoid_: master key, vault key, vault (for the key itself)
+
 **LLM Key**:
 A secret a program may send with a request to the LLM address. It admits the program only to the Models it names.
 _Avoid_: API key, token, key (alone)

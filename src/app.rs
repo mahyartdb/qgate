@@ -10,6 +10,11 @@ laravel::db::migrations!(fn migrations = "database/migrations");
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
+        // The Host boots locked (DESIGN.md §7): the vault holds no data
+        // key until the Owner's Password is given in this process.
+        .with_services(|services| {
+            services.instance(crate::vault::Vault::locked());
+        })
         .with_ticks(|ticks, _| {
             ticks
                 .every(5_i64.seconds(), crate::experiments::supervisor_tick)
