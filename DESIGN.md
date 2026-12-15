@@ -205,7 +205,7 @@ qgateway update        later
 
 **The Host is the only writer.** Commands for Requests, which are routes in the application crate (`#[command("start")]`, `#[command("stop")]`, ... for lifecycle, and one command per Request dispatched over HTTP), are HTTP clients. They never open the database. With the Host down they say: `Qgateway is not running. Run qgateway start.`
 
-Because the binary's first word decides, the same dispatch serves Commands: `qgateway identity generate` reaches a `#[command]` function in the `app` crate, which posts to the Host. Unknown words print usage on stderr and exit 2. A Request with no Main input never reads stdin.
+Because the binary's first word decides, the same dispatch serves Commands: `qgateway identity:generate` reaches a `#[command]` function in the `app` crate, which posts to the Host. Names are `capability:request` with a colon, the framework's own convention (clap matches a subcommand by one token, so a two-word name never dispatches). Unknown words print usage on stderr and exit 2. A Request with no Main input never reads stdin.
 
 ### `boot` must not start anything
 
@@ -321,7 +321,7 @@ app.routing().api(|route| {
 });
 ```
 
-`/api` routes are stateless and have no session, so the Console cannot use them as-is: the Console sends Requests through the same handlers with the Owner's Session attached, which means the routes live in one group with both the Guard and the session middleware. The exact group is the first thing the spike has to prove, because `routing()` on a `Registrar` exposes `web` and `api` groups, and a package cannot register an auth guard.
+`/api` routes are stateless and have no session, so the Console cannot use them as-is: the Console sends Requests through the same handlers with the Owner's Session attached, which means the routes live in one group with both the Guard and the session middleware. Proven, 2026-12-15: a Capability's provider attaches its own group — `EncryptCookies`, `StartSession`, and the Guard which runs globally — so the Console's POST carries its Session to the same handler a Client reaches with none, and no CSRF token is asked, because a Client cannot carry one; the SameSite=Lax cookie and the Guard's Origin rules protect the write (§4). A package registers no auth guard; it registers routes only.
 
 ### Command names
 
@@ -460,6 +460,15 @@ Read at the pinned framework version and run. Everything else below is a guess w
 - A `start` run with its output captured kept both pipes open until the Host stopped, so a script reading the output hung. The launcher's standard handles were inheritable and went to the Host. Clearing `HANDLE_FLAG_INHERIT` on them around the spawn fixed it, and the Host still received the log file for its own output.
 - With no `--port`, `start` used port 8000 while the program's `.env` named another, because the launcher had read `.env` from the folder it was run in.
 - A relative `--data-dir` was created beside the program once `start` moved there, not where the person stood.
+
+**Verified 2026-12-15, on Windows**
+- A provider's `routing().api()` routes get the `/api` prefix and the `api` group like the application's own: `laravel-rust-http-0.3.0/src/routing/files.rs:33,106`. One group per Capability — `EncryptCookies`, `StartSession`, the global Guard — gives the Console its Session on the same handler a Client reaches with none. `crates/qgateway-identity/src/provider.rs`.
+- `StartSession` writes a fresh row for a request with no session cookie, and the framework's lottery garbage-collects expired rows on 2 of 100 requests. `laravel-rust-http-0.3.0/src/session/middleware.rs:147,196`; `laravel-rust-0.3.0/src/session/database.rs:60`.
+- Global middleware (`middleware.append`) runs for `web` and `api` routes alike; the Guard and the Log row are global. `laravel-rust-0.3.0/src/foundation/mod.rs:1287`.
+- The harness sends `Sec-Fetch-Site: same-origin` on every request, so `web`-group CSRF passes without a token in tests. `laravel-rust-0.3.0/src/testing/request.rs:170`. A real Client sends none and must not touch the `web` group at all, which the api group's absence of CSRF is for.
+- `Next` has no public constructor: middleware cannot nest other middleware, so composition happens at the route level with `MiddlewareGroup::new().with(..)`. `laravel-rust-http-0.3.0/src/http/middleware/pipeline.rs:105,114,146`.
+- clap matches a subcommand by exactly one token, so a Command name is `identity:generate`, not the two-word form. `laravel-rust-console-0.3.0/src/console/mod.rs:569`.
+- Identity as one Request three ways, against the real binary: a guest Client POST, the Console's POST with its Session, and `qgateway identity:generate` against a running Host all print the same JSON shape; the Log row `identity.generate` is written for each; a restart sends the Owner back to the login page.
 
 **Written and not run**
 - The Linux half of `start` and `stop`: `SIGTERM` through `libc::kill`, and the start time read from field 22 of `/proc/<pid>/stat` (`proc_pid_stat(5)`). Read from the `libc` 0.2.191 source and the manual, compiled on no machine, run on none. CI on `ubuntu-latest` is the first compile.

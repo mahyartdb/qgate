@@ -76,9 +76,34 @@ tests = [
     "the_password_and_the_data_key_are_in_no_row",
     "the_data_key_is_not_in_the_row_or_the_database_file",
     "the_login_page_s_props_carry_no_password",
+    "the_home_page_shows_the_logged_in_owner",
+    "a_guest_s_page_carries_no_user",
+    "the_settings_page_is_served_to_the_owner",
+    "a_guest_asking_for_settings_is_sent_to_login",
+    "a_setting_written_by_the_page_is_read_back_fresh",
+    "saving_a_setting_does_not_touch_the_env_file",
+    "saving_a_setting_writes_a_log_row",
+    "a_guest_cannot_write_a_setting",
+    "the_log_page_shows_a_console_write",
+    "a_refused_write_makes_no_row",
+    "a_guest_asking_for_the_log_is_sent_to_login",
+    "the_registry_s_request_answers_on_the_interface",
+    "the_interface_answers_a_client_with_no_session",
+    "the_console_answers_with_the_same_shape",
+    "the_request_writes_its_log_row",
+    "the_identity_page_is_served_to_the_owner",
+    "a_guest_asking_for_the_identity_page_is_sent_to_login",
+    "every_registry_page_is_in_the_built_page_set",
+    "every_registry_request_is_in_route_list",
+    "every_migration_filename_is_unique",
+    "a_generated_identity_has_all_four_parts",
+    "the_names_come_from_the_pools",
+    "two_runs_differ",
+    "the_password_is_twenty_chars_of_the_framework_s_alphabet",
+    "the_value_round_trips_through_json",
     "an_address_that_answers_but_is_not_qgateway_is_not_a_host",
 ]
-note = "Milestone one: init, start, stop, status, reset-password, backup, login, the vault. Done on Windows: init, start, stop, status, reset-password, backup, the Guard, the login route, the login page, and the vault. init creates the Data folder beside the program, writes the boot .env there, runs the Migrations through the framework's own migrate command as a child, creates the Owner, and seals a random 256-bit data key with the Setup password (Argon2id, 256 MiB, two passes); the whole chain runs against the real binary in tests/init_fresh.rs, which opens the stored key with the password init printed. reset-password issues a new Setup password and a NEW data key (it asks, or takes --forget-credentials), because the new Password cannot unwrap a key sealed with the old; backup copies the database with VACUUM INTO; both refuse while a Host runs, and both are tested against the real binary in tests/reset_backup.rs. The Host boots locked: the vault service holds the unwrapped key in memory only, the lock middleware (src/http/middleware/the_lock.rs, behind Authenticate on the Owner's pages) redirects to the login page while the key is absent, and a restored Session after a restart is not enough; tests/vault_lock.rs proves lock -> login opens -> restart-style lock -> Password opens again. The canary rule is pinned in tests/canary.rs: the Password and the data key appear in no row, no database file, and no page body. --data-dir is the name of a folder beside the program on every Lifecycle command; main moves each of them there before any setting is read. The Guard refuses a foreign Origin, Origin null, a cross-site Sec-Fetch-Site, a non-JSON body and a WebSocket upgrade on every Console route, in tests/guard.rs. Not built: the pages a locked Owner first sees after login (a Menu), Settings, Log, Console. The Linux half of start and stop is written and has never been compiled or run. macOS is not built: start and stop refuse there. Earlier proven: pages resolve from the app crate; a server-only tick does not run under test; CORS is closed."
+note = "Milestone one: init, start, stop, status, reset-password, backup, login, the vault, the shell (Menu, Settings, Log), Identity. Done on Windows: init, start, stop, status, reset-password, backup, the Guard, the login route, the login page, the vault, and Identity (see its row). init creates the Data folder beside the program, writes the boot .env there, runs the Migrations through the framework's own migrate command as a child, creates the Owner, and seals a random 256-bit data key with the Setup password (Argon2id, 256 MiB, two passes); the whole chain runs against the real binary in tests/init_fresh.rs, which opens the stored key with the password init printed. reset-password issues a new Setup password and a NEW data key (it asks, or takes --forget-credentials), because the new Password cannot unwrap a key sealed with the old; backup copies the database with VACUUM INTO; both refuse while a Host runs, and both are tested against the real binary in tests/reset_backup.rs. The Host boots locked: the vault service holds the unwrapped key in memory only, the lock middleware (src/http/middleware/the_lock.rs, behind Authenticate on the Owner's pages) redirects to the login page while the key is absent, and a restored Session after a restart is not enough; tests/vault_lock.rs proves lock -> login opens -> restart-style lock -> Password opens again, and the hand-run saw /identity redirect to /login after a real stop and start. The Menu is built from shared props (username, the Capability list from src/capabilities.rs) in tests/menu.rs. Settings live in the settings table, read fresh per use, saved through the same /api/settings path a Client would use, never touching .env (tests/settings.rs). The Log page shows requests_log rows written by the global log_action middleware, which logs every accepted write from every surface; a refused write makes no row (tests/log_page.rs). The registry and parity (C1, C2) are pinned in tests/registry.rs and tests/boot.rs. The canary rule is pinned in tests/canary.rs: the Password and the data key appear in no row, no database file, and no page body. --data-dir is the name of a folder beside the program on every Lifecycle command; main moves each of them there before any setting is read. The Guard refuses a foreign Origin, Origin null, a cross-site Sec-Fetch-Site, a non-JSON body and a WebSocket upgrade on every Console route, in tests/guard.rs. Not built: the LLM Capability, generated identities shown across visits (Identity keeps nothing), a Console page that replays any Request by hand (J8). The Linux half of start and stop is written and has never been compiled or run. macOS is not built: start and stop refuse there. Earlier proven: pages resolve from the app crate; a server-only tick does not run under test; CORS is closed."
 owner_commit = ""
 
 [[capability]]
@@ -86,10 +111,24 @@ id = "identity"
 title = "Identity"
 crate_path = "crates/qgateway-identity"
 surface = "Generated Identity values"
-state = "absent"
+state = "tested-live"
 milestone = true
-tests = []
-note = "Milestone one. Smallest Capability; proves one Request three ways."
+tests = [
+    "a_generated_identity_has_all_four_parts",
+    "the_names_come_from_the_pools",
+    "two_runs_differ",
+    "the_password_is_twenty_chars_of_the_framework_s_alphabet",
+    "the_value_round_trips_through_json",
+    "the_registry_s_request_answers_on_the_interface",
+    "the_interface_answers_a_client_with_no_session",
+    "the_console_answers_with_the_same_shape",
+    "the_request_writes_its_log_row",
+    "the_identity_page_is_served_to_the_owner",
+    "a_guest_asking_for_the_identity_page_is_sent_to_login",
+    "every_registry_page_is_in_the_built_page_set",
+    "every_registry_request_is_in_route_list",
+]
+note = "The smallest Capability; proves one Request three ways (C1, C2). One crate, no tables, no pages of its own: the app crate owns the Identity page, the Menu entry and the identity:generate Command, which posts to the same /api/identity/generate the Interface answers. Run by hand on Windows 2026-12-15 against the real binary: a guest Client POST returns the identity JSON, the logged-in Console POST returns the same shape, and the Command prints the same JSON from a running Host; a restart sends the Owner to the login page again. The Command name is identity:generate, not the two-word 'identity generate' DESIGN §5 sketches, because clap matches subcommands by one token; the colon form is the framework's own convention."
 owner_commit = ""
 
 [[capability]]

@@ -1,4 +1,5 @@
 mod backup;
+mod identity_generate;
 mod init;
 mod reset_password;
 mod start;

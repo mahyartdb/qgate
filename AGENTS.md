@@ -48,10 +48,10 @@ These are verified in the skeleton. They are the defects the specs exist to prev
 
 ## Adding a Capability
 
-1. Create `crates/qgateway-<capability>` as a library crate. `publish = false` until the matrix says otherwise.
-2. Write its service provider: JSON routes under one `/api/<capability>` prefix, its services, its migrations, its jobs. No pages, no Commands, no schemas, no Menu entries, and no authentication guard.
+1. Create `crates/qgateway-<capability>` as a library crate. `publish = false` until the matrix says otherwise. It joins the `[workspace]` members in the root `Cargo.toml`, takes `laravel = { workspace = true, default-features = false }`, and enables only what it uses.
+2. Write its service provider: JSON routes under one `/api/<capability>` prefix (the provider's own paths carry the `<capability>` part; the framework adds `/api`), its services, its migrations, its jobs. The group that proves §8 is `EncryptCookies`, `StartSession`, and the Guard that runs globally. No pages, no Commands, no schemas, no Menu entries, and no authentication guard.
 3. Add one line registering the provider in the application crate's `src/app.rs`, one row to `src/capabilities.rs`, one page folder under `resources/js/pages/<Capability>/`, and its Effect schemas to `schema.ts`.
-4. Declare every Request once, through the registry. Attach the route and the Command to that declaration; do not hand-write a second path.
+4. Declare every Request once, through the registry. Attach the route and the Command to that declaration; do not hand-write a second path. A Command's name is `<capability>:<request>` — clap matches one token.
 5. Test it three ways in one test: the Interface, the Console, and the Command, with the same input. For a Value, compare shape and Failure, never the value.
 6. Add a row to `capabilities.toml` first, and render `docs/matrix.md` from it. The row's `state` is `absent` until a test exists.
 7. Run every gate below.

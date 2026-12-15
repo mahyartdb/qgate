@@ -47,7 +47,7 @@ $bad = Findings 'clippy'
 Say "2. clippy -D warnings exit $code, $bad finding(s)"
 if ($code -ne 0) { Get-Content "$root\clippy.out", "$root\clippy.err" | Select-String -Pattern '^(error|warning)(\[|:)' -Context 0,12 | Select-Object -First 4 | ForEach-Object { Say ("   " + $_.Line); $_.Context.PostContext | ForEach-Object { Say ("   " + $_) } } }
 
-$suites = 'login_page', 'login', 'guard', 'lifecycle', 'start', 'start_launch', 'init', 'init_fresh', 'reset_backup', 'probe', 'probe_timing', 'host_identity', 'production_probe', 'cors', 'api'
+$suites = 'login_page', 'login', 'guard', 'lifecycle', 'start', 'start_launch', 'init', 'init_fresh', 'reset_backup', 'probe', 'probe_timing', 'host_identity', 'production_probe', 'cors', 'api', 'menu', 'settings', 'log_page', 'registry', 'boot', 'canary', 'vault', 'vault_lock', 'secrets_table'
 $passed = 0
 $failed = 0
 $hung = @()
@@ -73,6 +73,19 @@ foreach ($s in $suites) {
         Say "   $s exit $code : $(if ($r) { $r } else { 'DID NOT RUN' })"
         $t | Select-String -Pattern 'panicked|^error' -Context 0,5 | Select-Object -First 3 | ForEach-Object { Say ("      " + $_.Line); $_.Context.PostContext | ForEach-Object { Say ("      " + $_) } }
     }
+}
+# The workspace crates' own tests: a Capability's package tests run
+# against no application (DESIGN.md §11), so they are one `--tests` run.
+$code = ExitCodeOf 'cargo' @('test', '-p', 'qgateway-identity', '--tests') 'identity'
+$t = Get-Content "$root\identity.out", "$root\identity.err" -ErrorAction SilentlyContinue
+$ir = ($t | Select-String -Pattern '^test result').Line
+if ($ir) {
+    $passed += ($ir | ForEach-Object { [int]($_ -replace '.* (\d+) passed;.*', '$1') } | Measure-Object -Sum).Sum
+    $failed += ($ir | ForEach-Object { [int]($_ -replace '.* (\d+) failed.*', '$1') } | Measure-Object -Sum).Sum
+} else {
+    $failed += 1
+    Say "   identity exit $code : DID NOT RUN"
+    $t | Select-String -Pattern 'panicked|^error' -Context 0,5 | Select-Object -First 3 | ForEach-Object { Say ("      " + $_.Line); $_.Context.PostContext | ForEach-Object { Say ("      " + $_) } }
 }
 $code = ExitCodeOf 'cargo' @('test', '--lib') 'lib'
 $t = Get-Content "$root\lib.out", "$root\lib.err" -ErrorAction SilentlyContinue

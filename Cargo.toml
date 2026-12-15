@@ -9,8 +9,20 @@ publish = false
 [lib]
 name = "app"
 
+# One workspace: the application and every Capability crate. The root
+# is the application's own package, so `cargo build` at the root still
+# builds the program.
+[workspace]
+members = ["crates/qgateway-identity"]
+
+[workspace.dependencies]
+# The one framework pin, named once: every crate asks for this, so
+# `cargo tree -i laravel-rust` can only ever show one copy.
+laravel = { package = "laravel-rust", version = "=0.3.0" }
+
 [dependencies]
-laravel-rust = { version = "=0.3.0", features = ["database-sqlite"] }
+laravel = { workspace = true, features = ["database-sqlite"] }
+qgateway-identity = { path = "crates/qgateway-identity" }
 mimalloc = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

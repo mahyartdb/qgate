@@ -2,7 +2,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::prelude::*;
 use laravel::{Application, inertia, model};
 
-use crate::http::middleware::{HandleInertiaRequests, guard};
+use crate::http::middleware::{HandleInertiaRequests, guard, log_action};
 use crate::models::User;
 use crate::routes;
 
@@ -14,6 +14,12 @@ pub fn configure() -> ApplicationBuilder {
         // key until the Owner's Password is given in this process.
         .with_services(|services| {
             services.instance(crate::vault::Vault::locked());
+        })
+        // The Capabilities, in Menu order. Each one brings its routes;
+        // the application owns every page, Menu entry, schema and
+        // Command (DESIGN.md §2).
+        .with_providers(|providers| {
+            providers.add(qgateway_identity::IdentityServiceProvider);
         })
         .with_ticks(|ticks, _| {
             ticks
@@ -39,6 +45,9 @@ pub fn configure() -> ApplicationBuilder {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });
             middleware.append(guard);
+            // The Log (DESIGN.md §10): one row per accepted write, on
+            // every route, so no surface can forget it.
+            middleware.append(log_action);
         })
 }
 

@@ -1,0 +1,29 @@
+[package]
+name = "qgateway-identity"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+description = "The Identity Capability: names, usernames and passwords made on Request."
+
+[dependencies]
+# The one framework pin. Only what this crate uses: no database (the
+# Capability keeps nothing), no Inertia (the application owns every
+# page), no templates.
+laravel = { package = "laravel-rust", version = "=0.3.0", default-features = false }
+
+# The Value's JSON shape, for the Interface's reply and the Command's.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# axum, for the one handler's Json reply. Pinned through the framework.
+axum = "0.8"
+
+# Random picks from the name pools and the username number, the same
+# crate the framework's own generators use (already in the lockfile).
+getrandom = "0.3"
+
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt"] }
