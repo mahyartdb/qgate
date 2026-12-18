@@ -491,7 +491,9 @@ fn c11_database_version_check_refuses_newer_db_naming_latest_backup_and_allows_e
     assert_eq!(code, 0, "backup must succeed:\n{out}\n{err}");
 
     let older_backup = backups_dir.join("0.1.0-20261216-000001.sqlite");
-    let latest_backup = backups_dir.join("0.1.0-20261217-235959.sqlite");
+    // Sorts after every real Backup `backup` writes today, so it is the
+    // one the refusal must name, whatever the clock says.
+    let latest_backup = backups_dir.join("0.1.0-99991231-235959.sqlite");
     std::fs::write(&older_backup, b"older-backup").unwrap();
     std::fs::write(&latest_backup, b"latest-backup").unwrap();
 
@@ -500,7 +502,7 @@ fn c11_database_version_check_refuses_newer_db_naming_latest_backup_and_allows_e
     let (code, out, err) = install.run(&["start", "--data-dir", "data", "--port", &install.port.to_string()]);
     assert_eq!(code, 2, "newer DB version must exit 2:\nstdout:\n{out}\nstderr:\n{err}");
     assert!(
-        err.contains("99.0.0") && err.contains("0.1.0-20261217-235959.sqlite"),
+        err.contains("99.0.0") && err.contains("0.1.0-99991231-235959.sqlite"),
         "refusal must name newer version and latest Backup:\n{err}"
     );
 

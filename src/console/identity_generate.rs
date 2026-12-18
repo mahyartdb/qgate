@@ -66,8 +66,16 @@ pub(crate) async fn call_host(
     };
 
     if !reply.successful() {
+        // A Failure body names what to fix, so it travels with the
+        // status code on stderr (DESIGN.md §3).
+        let body = reply.text();
+        let detail = if body.trim().is_empty() {
+            String::new()
+        } else {
+            format!("\n  {body}")
+        };
         console.error(format!(
-            "qgateway {command_name}: the Host answered {} instead of a Result.\n  \
+            "qgateway {command_name}: the Host answered {} instead of a Result.{detail}\n  \
              Try qgateway status; if the Host requires a Client Key, pass --key or set QGATEWAY_KEY.",
             reply.status()
         ));

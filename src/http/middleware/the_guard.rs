@@ -5,11 +5,22 @@ fn is_write(method: &str) -> bool {
     matches!(method, "POST" | "PUT" | "PATCH" | "DELETE")
 }
 
-/// The Console's own origin: the address the Host serves on. A browser
-/// running the Console as intended sends exactly this in `Origin`.
-fn console_origin() -> String {
-    let server = &laravel::config().server;
-    format!("http://{}:{}", server.host, server.port)
+/// The origins the Console serves on. `start` tells the Host the address
+/// it was given through `APP_URL`, so `qgateway start --port <other>`
+/// serves the Console on that port too; `.env` names the default. Both
+/// are the Console's own origin, and a write from either is accepted.
+fn console_origins() -> Vec<String> {
+    let config = laravel::config();
+    let mut origins = Vec::with_capacity(2);
+    let url = config.app.url.trim_end_matches('/');
+    if url.starts_with("http://") || url.starts_with("https://") {
+        origins.push(url.to_owned());
+    }
+    let from_server = format!("http://{}:{}", config.server.host, config.server.port);
+    if !origins.contains(&from_server) {
+        origins.push(from_server);
+    }
+    origins
 }
 
 /// The Guard (DESIGN.md §4), on every Console route.
@@ -50,7 +61,7 @@ pub async fn guard(request: Request, next: Next) -> laravel::Result<Response> {
             // never carries a Session.
             None => {}
             Some("null") => laravel::abort!(403),
-            Some(origin) if origin == console_origin() => {}
+            Some(origin) if console_origins().iter().any(|own| own == origin) => {}
             Some(_) => laravel::abort!(403),
         }
 
