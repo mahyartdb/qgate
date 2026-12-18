@@ -1,0 +1,47 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "product": "qgateway",
+    "version": "0.1.0",
+    "generated": "2026-12-15",
+    "signed": false,
+    "signing": {
+        "description": "Release binaries are unsigned. Windows shows a SmartScreen warning and macOS Gatekeeper may refuse to open the binary; the installers print the SHA-256 checksum so it can be compared against the SHA256SUMS.txt file on the release page.",
+        "windows": {
+            "authenticode": false,
+            "smartscreen": "warns; 'More info' -> 'Run anyway' is the documented workaround (PRODUCT.md, Day one)"
+        },
+        "macos": {
+            "codesign": false,
+            "notarization": false,
+            "gatekeeper": "may block a quarantined binary (com.apple.quarantine); remove with 'xattr -d com.apple.quarantine' after verifying the checksum"
+        }
+    },
+    "checksums": {
+        "algorithm": "sha256",
+        "artifact": "SHA256SUMS.txt",
+        "format": "<hex sha256>  <filename>",
+        "verified_by": ["scripts/install.ps1", "scripts/install.sh", "qgateway update (C12)"]
+    },
+    "targets": [
+        {
+            "triple": "x86_64-pc-windows-msvc",
+            "binary": "qgateway.exe",
+            "os": "windows",
+            "arch": "x86_64"
+        },
+        {
+            "triple": "x86_64-unknown-linux-gnu",
+            "binary": "qgateway",
+            "os": "linux",
+            "arch": "x86_64"
+        },
+        {
+            "triple": "aarch64-apple-darwin",
+            "binary": "qgateway",
+            "os": "macos",
+            "arch": "aarch64"
+        }
+    ],
+    "third_party_notices": "THIRD_PARTY_NOTICES.md",
+    "license": "proprietary"
+}

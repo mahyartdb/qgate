@@ -9,6 +9,7 @@ pub mod http;
 pub mod listeners;
 pub mod models;
 pub mod routes;
+pub mod seams;
 #[path = "../database/seeders/mod.rs"]
 pub mod seeders;
 pub mod testing;

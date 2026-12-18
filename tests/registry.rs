@@ -15,6 +15,16 @@ use common::owner::*;
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
+/// Unlock the vault for tests that exercise the stateless Interface
+/// surface without going through the browser login form (in production the
+/// Owner logs in once after `start` to unlock the Host; DESIGN.md §7).
+async fn unlock_the_host() {
+    make_the_owner_with_a_vault(PASSWORD).await;
+    let vault: laravel::container::Inject<app::vault::Vault> =
+        laravel::resolve().await.expect("the Vault service is registered");
+    assert!(vault.unlock(PASSWORD.to_owned()).await.unwrap());
+}
+
 /// The four fields every surface's Result carries, whatever its values.
 fn shape_of(body: &Value) -> Vec<String> {
     let mut keys: Vec<String> = body
@@ -33,6 +43,7 @@ fn shape_of(body: &Value) -> Vec<String> {
 /// the Interface answers the Request the registry names.
 #[laravel::test]
 async fn the_registry_s_request_answers_on_the_interface(app: Application) {
+    unlock_the_host().await;
     let reply = app
         .post("/api/identity/generate")
         .header("Content-Type", "application/json")
@@ -54,9 +65,11 @@ async fn the_registry_s_request_answers_on_the_interface(app: Application) {
     );
 }
 
-/// C2, Interface side: a Client with no session gets the same shape.
+/// C2, Interface side: a Client with no session gets the same shape once
+/// the Host is unlocked.
 #[laravel::test]
 async fn the_interface_answers_a_client_with_no_session(app: Application) {
+    unlock_the_host().await;
     let reply = app
         .post("/api/identity/generate")
         .header("Content-Type", "application/json")
@@ -115,6 +128,7 @@ async fn the_console_answers_with_the_same_shape(app: Application) {
 /// sent it (DESIGN.md §10): the Log carries `identity.generate`.
 #[laravel::test]
 async fn the_request_writes_its_log_row(app: Application) {
+    unlock_the_host().await;
     let reply = app
         .post("/api/identity/generate")
         .header("Content-Type", "application/json")

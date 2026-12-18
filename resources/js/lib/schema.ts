@@ -53,10 +53,23 @@ export class Setting extends S.Class<Setting>('Setting')({
     value: S.String,
 }) {}
 
+/**
+ * A Client Key as `GET /api/client-keys` lists it: the display prefix
+ * and never the hash or the plaintext, which is shown once at creation.
+ */
+export class ClientKey extends S.Class<ClientKey>('ClientKey')({
+    id: S.Number,
+    name: S.String,
+    prefix: S.String,
+}) {}
+
 export class SettingsProps extends S.Class<SettingsProps>('SettingsProps')({
     settings: S.optional(S.Array(Setting)),
     errors: S.optional(S.Record(S.String, S.String)),
     status: S.optional(S.NullOr(S.String)),
+    require_key: S.optional(S.Boolean),
+    retention_days: S.optional(S.Number),
+    client_keys: S.optional(S.Array(ClientKey)),
 }) {}
 
 /**
@@ -89,6 +102,119 @@ export class GeneratedIdentity extends S.Class<GeneratedIdentity>('GeneratedIden
 
 export class IdentityProps extends S.Class<IdentityProps>('IdentityProps')({
     latest: S.optional(GeneratedIdentity),
+    errors: S.optional(S.Record(S.String, S.String)),
+    status: S.optional(S.NullOr(S.String)),
+    result: S.optional(S.NullOr(GeneratedIdentity)),
+}) {}
+
+/**
+ * The Console page (J8): the Requests the Host has registered, one row
+ * each, so the Owner can run any of them by hand. A row names the
+ * Capability, the Request and the route the Interface answers.
+ */
+export class ConsoleRequest extends S.Class<ConsoleRequest>('ConsoleRequest')({
+    capability: S.String,
+    name: S.String,
+    method: S.String,
+    path: S.String,
+    description: S.String,
+}) {}
+
+export class ConsoleProps extends S.Class<ConsoleProps>('ConsoleProps')({
+    requests: S.optional(S.Array(ConsoleRequest)),
+    errors: S.optional(S.Record(S.String, S.String)),
+    status: S.optional(S.NullOr(S.String)),
+}) {}
+
+/**
+ * The LLM page: the Endpoints and LLM Keys. A Credential shows only its
+ * last four characters, never the secret itself.
+ */
+export class LlmEndpoint extends S.Class<LlmEndpoint>('LlmEndpoint')({
+    name: S.String,
+    base_url: S.String,
+    shape: S.String,
+    credential_last4: S.optional(S.NullOr(S.String)),
+    exit_name: S.optional(S.NullOr(S.String)),
+    enabled: S.Boolean,
+    models: S.optional(S.Array(S.Struct({ model_id: S.String }))),
+}) {}
+
+export class LlmKey extends S.Class<LlmKey>('LlmKey')({
+    id: S.Number,
+    name: S.String,
+    prefix: S.String,
+    disabled: S.Boolean,
+    allowed_models: S.optional(S.NullOr(S.Array(S.String))),
+    expires_at: S.optional(S.NullOr(S.Union([S.String, S.Number]))),
+}) {}
+
+export class LlmProps extends S.Class<LlmProps>('LlmProps')({
+    endpoints: S.optional(S.Array(LlmEndpoint)),
+    keys: S.optional(S.Array(LlmKey)),
+    errors: S.optional(S.Record(S.String, S.String)),
+    status: S.optional(S.NullOr(S.String)),
+}) {}
+
+/**
+ * The Mailbox page: the Domains. Both secrets show only their last four
+ * characters, never the secret itself.
+ */
+export class MailDomain extends S.Class<MailDomain>('MailDomain')({
+    domain: S.String,
+    enabled: S.Boolean,
+    worker_secret_last4: S.optional(S.NullOr(S.String)),
+    cf_credential_last4: S.optional(S.NullOr(S.String)),
+}) {}
+
+export class MailProps extends S.Class<MailProps>('MailProps')({
+    domains: S.optional(S.Array(MailDomain)),
+    errors: S.optional(S.Record(S.String, S.String)),
+    status: S.optional(S.NullOr(S.String)),
+}) {}
+
+/**
+ * The Proxies page: one row per Proxy. `ready` says its listener is up;
+ * a Proxy that is not ready says why in `last_error`.
+ */
+export class ProxyCheck extends S.Class<ProxyCheck>('ProxyCheck')({
+    ok: S.Boolean,
+    latency_ms: S.optional(S.NullOr(S.Number)),
+    error: S.optional(S.NullOr(S.String)),
+}) {}
+
+export class ProxyItem extends S.Class<ProxyItem>('ProxyItem')({
+    name: S.String,
+    kind: S.String,
+    enabled: S.Boolean,
+    ready: S.Boolean,
+    address: S.optional(S.NullOr(S.String)),
+    region: S.optional(S.NullOr(S.String)),
+    last_error: S.optional(S.NullOr(S.String)),
+    last_check: S.optional(S.NullOr(ProxyCheck)),
+}) {}
+
+export class ProxyProps extends S.Class<ProxyProps>('ProxyProps')({
+    proxies: S.optional(S.Array(ProxyItem)),
+    errors: S.optional(S.Record(S.String, S.String)),
+    status: S.optional(S.NullOr(S.String)),
+}) {}
+
+/**
+ * The Relays page: one row per Relay. `allowlist` names the programs
+ * allowed to use it.
+ */
+export class RelayItem extends S.Class<RelayItem>('RelayItem')({
+    name: S.String,
+    platform: S.String,
+    endpoint_url: S.String,
+    allowlist: S.Array(S.String),
+    secret_last4: S.optional(S.NullOr(S.String)),
+    enabled: S.Boolean,
+}) {}
+
+export class RelayProps extends S.Class<RelayProps>('RelayProps')({
+    relays: S.optional(S.Array(RelayItem)),
     errors: S.optional(S.Record(S.String, S.String)),
     status: S.optional(S.NullOr(S.String)),
 }) {}

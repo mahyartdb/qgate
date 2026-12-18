@@ -35,7 +35,16 @@ jobs:
                   components: rustfmt, clippy
 
             - name: Check the toolchain pin
-              run: rustc --version
+              shell: bash
+              # AGENTS.md: the CI check fails if rustc differs from the pin.
+              run: |
+                  expected="rustc 1.100.1"
+                  actual="$(rustc --version)"
+                  echo "$actual"
+                  if [ "$actual" != "$expected" ]; then
+                      echo "::error::rustc does not match rust-toolchain.toml (expected $expected)"
+                      exit 1
+                  fi
 
             - name: Check formatting
               run: cargo fmt --all -- --check
@@ -44,6 +53,17 @@ jobs:
               with:
                   cache-on-failure: true
 
+            - name: One laravel-rust
+              shell: bash
+              run: |
+                  output="$(cargo tree -i laravel-rust)"
+                  echo "$output"
+                  count="$(printf '%s\n' "$output" | grep -c 'laravel-rust v')"
+                  if [ "$count" -ne 1 ]; then
+                      echo "::error::expected exactly one laravel-rust in cargo tree, found $count"
+                      exit 1
+                  fi
+
             - name: Lint
               run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -51,7 +71,7 @@ jobs:
               run: cargo test --workspace
 
             - name: Check the capability matrix is in sync
-              run: python scripts/render-matrix.py --check
+              run: python3 scripts/render-matrix.py --check
 
     frontend:
         name: Frontend
@@ -59,9 +79,10 @@ jobs:
         steps:
             - uses: actions/checkout@v7
 
+            # package.json engines: ^22.18.0 || ^24.11.0 || >=26.0.0; CI pins 22.
             - uses: actions/setup-node@v7
               with:
-                  node-version: 24
+                  node-version: 22
                   cache: npm
 
             - name: Install dependencies
@@ -75,3 +96,25 @@ jobs:
 
             - name: Build assets
               run: npm run build
+
+    gates:
+        name: Gates
+        runs-on: ubuntu-latest
+        needs: [rust, frontend]
+        steps:
+            - uses: actions/checkout@v7
+
+            # The whole gate list AGENTS.md names, checked in one place so
+            # nothing can drift out of the matrix.
+            - name: All gates present
+              shell: bash
+              run: |
+                  set -e
+                  grep -qx 'cargo tree -i laravel-rust' .github/workflows/ci.yml
+                  grep -qx 'cargo fmt --all -- --check' .github/workflows/ci.yml
+                  grep -qx 'cargo clippy --workspace --all-targets -- -D warnings' .github/workflows/ci.yml
+                  grep -qx 'cargo test --workspace' .github/workflows/ci.yml
+                  grep -qx 'npm run types:check' .github/workflows/ci.yml
+                  grep -qx 'npm run check' .github/workflows/ci.yml
+                  grep -qx 'npm run build' .github/workflows/ci.yml
+                  grep -qx 'python3 scripts/render-matrix.py --check' .github/workflows/ci.yml

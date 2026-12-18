@@ -1,6 +1,7 @@
-//! The boot checks (DESIGN.md §2): every page the registry names exists
-//! in the built page set; every Command path the registry names is in
-//! `route:list`; every migration filename is unique across crates.
+//! The boot checks (DESIGN.md §2, §10): every page the registry names
+//! exists in the built page set; every Command path the registry names
+//! is in `route:list`; every migration filename is unique across ALL
+//! crates in the workspace.
 
 use laravel::testing::prelude::*;
 
@@ -42,23 +43,48 @@ fn every_registry_page_is_in_the_built_page_set() {
 /// Capability the terminal offers is never a dead word.
 #[laravel::test]
 async fn every_registry_request_is_in_route_list(app: Application) {
+    let route_list = app.command("route:list").await;
+    route_list.assert_successful();
+
     for page in app::capabilities::PAGES {
-        let route_list = app.command("route:list").await;
-        route_list.assert_successful();
         route_list.assert_output_contains(page.api_prefix);
     }
 }
 
-/// Every migration filename is unique across crates: the migrations
+/// Every migration filename is unique across ALL crates: the migrations
 /// table is keyed on the bare filename, and a duplicate never runs.
 #[test]
 fn every_migration_filename_is_unique() {
-    let mut names: Vec<String> = std::fs::read_dir("database/migrations")
-        .expect("the migrations folder is there")
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
+    let dirs = [
+        "database/migrations",
+        "crates/qgateway-llm/migrations",
+        "crates/qgateway-mail/migrations",
+        "crates/qgateway-proxy/migrations",
+        "crates/qgateway-relay/migrations",
+    ];
 
-    let duplicates: Vec<&[String]> = names.windows(2).filter(|pair| pair[0] == pair[1]).collect();
-    assert!(duplicates.is_empty(), "two migrations share a filename: {duplicates:?}");
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for dir in dirs {
+        for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("missing migration dir {dir}: {e}")) {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".rs") {
+                entries.push((name, dir.to_owned()));
+            }
+        }
+    }
+
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut seen = std::collections::HashMap::new();
+    let mut duplicates = Vec::new();
+    for (name, dir) in &entries {
+        if let Some(prev_dir) = seen.insert(name.as_str(), dir.as_str()) {
+            duplicates.push(format!("{name} (in {prev_dir} and {dir})"));
+        }
+    }
+
+    assert!(
+        duplicates.is_empty(),
+        "duplicate migration filenames across crates: {duplicates:?}"
+    );
 }

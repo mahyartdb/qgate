@@ -1,5 +1,5 @@
 use laravel::container::Inject;
-use laravel::http::{IntoResponse, Next, Redirect, Request, Response};
+use laravel::http::{IntoResponse, Json, Next, Redirect, Request, Response, StatusCode};
 
 use crate::vault::Vault;
 
@@ -28,4 +28,39 @@ pub async fn unlocked(vault: Inject<Vault>, request: Request, next: Next) -> lar
     }
 
     Ok(Redirect::to("/login").into_response())
+}
+
+/// The lock on the Interface (`/api/*`): refuses API traffic while the Host
+/// vault is locked (DESIGN.md §7).
+///
+/// `/api/version` (probes and status) and `/api/mail/ingest` (Cloudflare Mail
+/// Worker ingest, which authenticates with its own Domain worker secret hash)
+/// remain reachable while locked.
+#[laravel::http::middleware]
+pub async fn unlocked_api(vault: Inject<Vault>, request: Request, next: Next) -> laravel::Result<Response> {
+    let path = request.uri().path();
+    // `/api/version` (probes) and `/api/mail/ingest` (Mail Worker secret auth)
+    // remain reachable while locked, and unmatched `/api/*` paths fall through
+    // to the API 404 handler instead of answering 503.
+    let is_known_api = path.starts_with("/api/")
+        && [
+            "/api/client-keys",
+            "/api/identity/",
+            "/api/llm/",
+            "/api/mail/",
+            "/api/proxy",
+            "/api/relay",
+            "/api/settings",
+        ]
+        .iter()
+        .any(|prefix| path.starts_with(prefix));
+
+    if !is_known_api || matches!(path, "/api/version" | "/api/mail/ingest") || vault.is_open() {
+        return Ok(next.run(request).await);
+    }
+
+    let mut response =
+        Json(serde_json::json!({ "error": "Qgateway is locked; log in to unlock the vault first" })).into_response();
+    *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    Ok(response)
 }

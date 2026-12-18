@@ -114,7 +114,7 @@ def main():
             return 1
         print(f"docs/matrix.md in sync ({len(rows)} rows)")
         return 0
-    OUT.write_text(out, encoding="utf-8")
+    OUT.write_text(out, encoding="utf-8", newline="\n")
     print(f"wrote docs/matrix.md ({len(rows)} rows)")
     return 0
 

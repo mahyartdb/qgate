@@ -47,7 +47,7 @@ $bad = Findings 'clippy'
 Say "2. clippy -D warnings exit $code, $bad finding(s)"
 if ($code -ne 0) { Get-Content "$root\clippy.out", "$root\clippy.err" | Select-String -Pattern '^(error|warning)(\[|:)' -Context 0,12 | Select-Object -First 4 | ForEach-Object { Say ("   " + $_.Line); $_.Context.PostContext | ForEach-Object { Say ("   " + $_) } } }
 
-$suites = 'login_page', 'login', 'guard', 'lifecycle', 'start', 'start_launch', 'init', 'init_fresh', 'reset_backup', 'probe', 'probe_timing', 'host_identity', 'production_probe', 'cors', 'api', 'menu', 'settings', 'log_page', 'registry', 'boot', 'canary', 'vault', 'vault_lock', 'secrets_table'
+$suites = 'login_page', 'login', 'guard', 'lifecycle', 'start', 'start_launch', 'init', 'init_fresh', 'reset_backup', 'probe', 'probe_timing', 'host_identity', 'production_probe', 'cors', 'api', 'menu', 'settings', 'log_page', 'registry', 'boot', 'canary', 'vault', 'vault_lock', 'secrets_table', 'home_complete', 'capabilities_e2e'
 $passed = 0
 $failed = 0
 $hung = @()
@@ -76,7 +76,7 @@ foreach ($s in $suites) {
 }
 # The workspace crates' own tests: a Capability's package tests run
 # against no application (DESIGN.md §11), so they are one `--tests` run.
-$code = ExitCodeOf 'cargo' @('test', '-p', 'qgateway-identity', '--tests') 'identity'
+$code = ExitCodeOf 'cargo' @('test', '-p', 'qgateway-identity', '-p', 'qgateway-llm', '-p', 'qgateway-mail', '-p', 'qgateway-proxy', '-p', 'qgateway-relay', '--tests') 'identity'
 $t = Get-Content "$root\identity.out", "$root\identity.err" -ErrorAction SilentlyContinue
 $ir = ($t | Select-String -Pattern '^test result').Line
 if ($ir) {

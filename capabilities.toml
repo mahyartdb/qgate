@@ -7,8 +7,8 @@
 id = "home"
 title = "Home"
 crate_path = "crates/qgateway"
-surface = "Shell: login, Menu, Settings, Log, Console"
-state = "partial"
+surface = "Shell: login, vault, Password change, Menu, Settings, Log, Console (J8), Lifecycle, Installers"
+state = "tested-offline"
 milestone = true
 tests = [
     "built_pages_point_at_files_in_this_crate",
@@ -96,14 +96,19 @@ tests = [
     "every_registry_page_is_in_the_built_page_set",
     "every_registry_request_is_in_route_list",
     "every_migration_filename_is_unique",
-    "a_generated_identity_has_all_four_parts",
-    "the_names_come_from_the_pools",
-    "two_runs_differ",
-    "the_password_is_twenty_chars_of_the_framework_s_alphabet",
-    "the_value_round_trips_through_json",
-    "an_address_that_answers_but_is_not_qgateway_is_not_a_host",
+    "vault_seal_open_locked_and_tampered_errors",
+    "vault_rewrap_preserves_data_key_and_rejects_old_password",
+    "client_keys_sha256_constant_time_verify",
+    "client_keys_and_host_meta_migrations_create_expected_tables",
+    "log_records_login_and_logout_but_not_failed_login",
+    "c11_database_version_check_refuses_newer_db_naming_latest_backup_and_allows_equal_or_older",
+    "doctor_reports_health_and_never_leaks_secrets",
+    "restart_stops_running_host_and_starts_a_fresh_one",
+    "all_capability_pages_enforce_auth_lock_and_render_for_owner",
+    "browser_password_change_rewraps_vault_preserving_sealed_credentials",
+    "all_capability_commands_dispatch_and_report_when_host_is_down",
 ]
-note = "Milestone one: init, start, stop, status, reset-password, backup, login, the vault, the shell (Menu, Settings, Log), Identity. Done on Windows: init, start, stop, status, reset-password, backup, the Guard, the login route, the login page, the vault, and Identity (see its row). init creates the Data folder beside the program, writes the boot .env there, runs the Migrations through the framework's own migrate command as a child, creates the Owner, and seals a random 256-bit data key with the Setup password (Argon2id, 256 MiB, two passes); the whole chain runs against the real binary in tests/init_fresh.rs, which opens the stored key with the password init printed. reset-password issues a new Setup password and a NEW data key (it asks, or takes --forget-credentials), because the new Password cannot unwrap a key sealed with the old; backup copies the database with VACUUM INTO; both refuse while a Host runs, and both are tested against the real binary in tests/reset_backup.rs. The Host boots locked: the vault service holds the unwrapped key in memory only, the lock middleware (src/http/middleware/the_lock.rs, behind Authenticate on the Owner's pages) redirects to the login page while the key is absent, and a restored Session after a restart is not enough; tests/vault_lock.rs proves lock -> login opens -> restart-style lock -> Password opens again, and the hand-run saw /identity redirect to /login after a real stop and start. The Menu is built from shared props (username, the Capability list from src/capabilities.rs) in tests/menu.rs. Settings live in the settings table, read fresh per use, saved through the same /api/settings path a Client would use, never touching .env (tests/settings.rs). The Log page shows requests_log rows written by the global log_action middleware, which logs every accepted write from every surface; a refused write makes no row (tests/log_page.rs). The registry and parity (C1, C2) are pinned in tests/registry.rs and tests/boot.rs. The canary rule is pinned in tests/canary.rs: the Password and the data key appear in no row, no database file, and no page body. --data-dir is the name of a folder beside the program on every Lifecycle command; main moves each of them there before any setting is read. The Guard refuses a foreign Origin, Origin null, a cross-site Sec-Fetch-Site, a non-JSON body and a WebSocket upgrade on every Console route, in tests/guard.rs. Not built: the LLM Capability, generated identities shown across visits (Identity keeps nothing), a Console page that replays any Request by hand (J8). The Linux half of start and stop is written and has never been compiled or run. macOS is not built: start and stop refuse there. Earlier proven: pages resolve from the app crate; a server-only tick does not run under test; CORS is closed."
+note = "Milestone one Home shell complete and tested offline + hand-run on Windows 2026-12-17: init, start, stop, restart, status, reset-password, backup (with C11 version check + pre-migration backup), doctor, deps, login + vault (Argon2id 256 MiB / 2 passes), browser Password change (re-wraps data key preserving sealed Credentials and invalidates other Sessions), Menu from shared props, Settings, Log, Console (J8), installers (install.ps1, install.sh), CI workflow, signing manifest, and third-party notices. Linux/macOS start/stop and C7 clean-machine installer runs remain manual."
 owner_commit = ""
 
 [[capability]]
@@ -128,18 +133,40 @@ tests = [
     "every_registry_page_is_in_the_built_page_set",
     "every_registry_request_is_in_route_list",
 ]
-note = "The smallest Capability; proves one Request three ways (C1, C2). One crate, no tables, no pages of its own: the app crate owns the Identity page, the Menu entry and the identity:generate Command, which posts to the same /api/identity/generate the Interface answers. Run by hand on Windows 2026-12-15 against the real binary: a guest Client POST returns the identity JSON, the logged-in Console POST returns the same shape, and the Command prints the same JSON from a running Host; a restart sends the Owner to the login page again. The Command name is identity:generate, not the two-word 'identity generate' DESIGN §5 sketches, because clap matches subcommands by one token; the colon form is the framework's own convention."
+note = "Smallest Capability; proves one Request three ways (C1, C2). Backend crate keeps nothing; app crate owns Identity/Index page, Menu entry, and identity:generate Command. Hand-run against real binary on Windows 2026-12-15 and 2026-12-17."
 owner_commit = ""
 
 [[capability]]
 id = "llm"
 title = "LLM"
 crate_path = "crates/qgateway-llm"
-surface = "/v1 chat completions + Anthropic messages, streaming, tools"
-state = "absent"
+surface = "/v1 chat completions + Anthropic messages, streaming, tools, C9 URL policy, SOCKS5h Exit pool"
+state = "tested-offline"
 milestone = true
-tests = []
-note = "Milestone one. LLM Key always required. No Levels, no failover list, no Responses shape."
+tests = [
+    "migrations_create_all_four_tables_and_run_idempotently",
+    "store_round_trip_and_traffic_retention_pruning",
+    "endpoint_name_validation_and_reserved_words",
+    "c9_url_policy_blocks_non_global_targets_for_programs",
+    "c9_url_policy_blocks_dns_resolving_to_loopback",
+    "llm_key_generation_hashing_verification_and_headers",
+    "same_shape_preserves_anthropic_thinking_signature_and_unknown_fields_verbatim",
+    "same_shape_openai_injects_stream_options_and_preserves_unknown_fields",
+    "non_streaming_response_conversion_normalizes_usage_and_tool_calls",
+    "sse_parser_handles_comments_multiline_data_crlf_and_utf8_chunk_splits",
+    "sse_relay_commits_only_on_content_delta_and_normalizes_usage_and_errors",
+    "c9_refuses_302_redirect_and_never_leaks_credential_to_redirect_target",
+    "same_shape_anthropic_preserves_thinking_signature_and_unknown_fields_over_http",
+    "cross_shape_non_streaming_and_streaming_with_dropped_header_and_usage_normalization",
+    "pre_commit_and_post_commit_streaming_errors_follow_commit_rule",
+    "v1_models_filtering_key_lifecycle_and_canary_absence_in_db",
+    "undeclared_level_returns_400_and_expired_key_returns_401",
+    "client_pool_enforces_socks5h_and_keys_by_endpoint_and_exit",
+    "default_secret_store_requires_authenticated_session_for_owner",
+    "program_endpoint_dispatch_revalidates_c9_url_policy_before_dialing",
+    "llm_endpoints_keys_v1_and_vault_seam_end_to_end",
+]
+note = "Full LLM Capability built and tested offline with recorded HTTP replays and real Vault + ProxyExit seams. LLM Key required on every /v1/* call (SHA-256 constant-time, allowlist, expiry, disable); same-shape passthrough preserves thinking + signature verbatim; cross-shape implements full DESIGN.md §9 disposition table with x-qgateway-dropped; SSE commit rule, usage normalization, retention pruning tick, and Llm/Index page verified. Live provider calls with Owner credentials remain manual."
 owner_commit = ""
 
 [[capability]]
@@ -147,10 +174,10 @@ id = "llm"
 title = "LLM: Levels"
 crate_path = "crates/qgateway-llm"
 surface = "endpoint/model:level; per-Model declared Levels"
-state = "absent"
+state = "tested-offline"
 milestone = false
-tests = []
-note = "Later. Levels are set on the Model, never discovered from the Endpoint."
+tests = ["model_and_level_resolution_follows_design_rules", "undeclared_level_returns_400_and_expired_key_returns_401"]
+note = "Per-Model declared Levels (none, minimal, low, medium, high, xhigh, max), seed table for known providers, ollama/llama3:8b tag preservation, Key allowlist checked without Level, and 400 on undeclared Level."
 owner_commit = ""
 
 [[capability]]
@@ -179,97 +206,139 @@ owner_commit = ""
 id = "mail"
 title = "Mailbox"
 crate_path = "crates/qgateway-mail"
-surface = "Domains, Mail Worker, Addresses, Email, code and link extraction"
-state = "spike"
+surface = "Domains, Mail Worker, Addresses, Email, MIME parsing, C10 HTML sanitization, ranked code and link extraction"
+state = "tested-offline"
 milestone = false
-tests = []
-note = "Spike first: one Email end to end through a deployed Worker. Thresholds in DESIGN.md §13."
+tests = [
+    "migrations_create_mail_tables_on_real_sqlite_file",
+    "mime_parses_plain_text_email",
+    "mime_parses_multipart_text_html_and_attachments",
+    "mime_handles_html_only_empty_and_malformed_input",
+    "c10_sanitization_strips_scripts_forms_handlers_remote_images_and_css_urls",
+    "code_extraction_ranks_otp_and_filters_years_prices_and_boilerplate",
+    "link_classification_ranks_verification_reset_other_unsubscribe",
+    "worker_script_contains_guard_rails_and_no_secrets",
+    "domain_crud_generates_secret_once_seals_credential_and_cleans_up",
+    "ingest_verifies_secret_in_constant_time_sanitizes_html_and_enforces_address_not_kept",
+    "extract_route_extracts_without_storing_and_worker_script_embeds_no_secrets",
+    "canary_secrets_never_appear_in_sqlite_file_or_any_response",
+    "mail_proxy_relay_and_exit_seam_end_to_end",
+]
+note = "Complete Mailbox backend crate, migrations, MIME parser (mail-parser), C10 HTML sanitizer (ammonia, zero scripts/forms/remote images), FreeRail-ranked OTP code & verification link extractor, Cloudflare Mail Worker template, /api/mail/* routes, Mail/Index page, and Vault SecretStore seam. Live Cloudflare Email Routing deploy remains manual."
 owner_commit = ""
 
 [[capability]]
 id = "proxy"
 title = "Proxies"
 crate_path = "crates/qgateway-proxy"
-surface = "mihomo, one loopback listener per Proxy, Subscriptions, Checks"
-state = "spike"
+surface = "mihomo loopback listeners (C5), pinned v1.19.25 SHA-256, share-link/WireGuard/URL importers, Subscriptions, Checks, backoff Supervisor"
+state = "tested-offline"
 milestone = false
-tests = []
-note = "Spike first: one WireGuard Proxy through mihomo on 127.0.0.1, started and stopped with the Host."
+tests = [
+    "nist_fips_180_4_vectors",
+    "digests_equal_checks_match_and_mismatch",
+    "c5_mihomo_config_enforces_loopback_only_binds_and_managed_ports",
+    "c12_config_path_confinement_and_pinned_release_checksums",
+    "share_link_and_proxy_url_importers_parse_and_diagnose_errors",
+    "loopback_tcp_check_prober_and_restart_policy_math",
+    "migrations_run_on_temp_sqlite_and_routes_answer",
+    "supervisor_restarts_crashed_child_with_backoff_up_to_cap_then_marks_unready",
+    "unbound_vault_refuses_import_and_written_mihomo_config_respects_enabled_and_chains",
+    "mihomo_preview_uses_stable_controller_secret_across_requests",
+    "reconcile_mihomo_handles_missing_binary_start_restart_and_stop",
+    "mail_proxy_relay_and_exit_seam_end_to_end",
+]
+note = "Complete Proxies backend crate, typed loopback-only mihomo YAML (C5, ports 41000..=49999), C12 path confinement, pinned v1.19.25 SHA-256 (never releases/latest), share-link/WireGuard/URL importers, Subscriptions, Checks, crash-backoff Supervisor, Proxy->LLM ExitDialer seam, /api/proxy/* routes, and Proxy/Index page. Live mihomo download and proxy egress spike remain manual."
 owner_commit = ""
 
 [[capability]]
 id = "proxy"
 title = "Proxies: Psiphon"
 crate_path = "crates/qgateway-proxy"
-surface = "psiphon-tunnel-core child process per region"
-state = "absent"
+surface = "psiphon-tunnel-core child process per region (Owner-supplied binary and config)"
+state = "tested-offline"
 milestone = false
-tests = []
-note = "Later. User supplies the client binary and the Psiphon config. Qgateway ships no binary and no IDs. Psiphon's Terms of Service restrict third-party clients."
+tests = ["psiphon_requires_owner_binary_and_config_and_forces_loopback"]
+note = "Owner supplies binary and Psiphon config; Qgateway ships no binary and no proprietary IDs; loopback-only SOCKS5 args and confined config writer verified offline."
 owner_commit = ""
 
 [[capability]]
 id = "proxy"
 title = "Proxies: WARP"
 crate_path = "crates/qgateway-proxy"
-surface = "WireGuard to Cloudflare WARP endpoints"
-state = "absent"
+surface = "WireGuard to Cloudflare WARP endpoints with sealed identity persistence"
+state = "tested-offline"
 milestone = false
-tests = []
-note = "Later. WARP exit is the nearest point of presence, not a chosen country. Identity persisted, never re-registered per start."
+tests = ["warp_identity_persists_and_never_reregisters_on_reload"]
+note = "WarpIdentity sealed through SecretStore seam and reloaded on start without re-registering. Live Cloudflare WARP API registration remains manual."
 owner_commit = ""
 
 [[capability]]
 id = "proxy"
 title = "Proxies: OpenVPN files"
 crate_path = "crates/qgateway-proxy"
-surface = ".ovpn file import"
-state = "absent"
+surface = ".ovpn directive allowlist parser and structured mihomo outbound"
+state = "tested-offline"
 milestone = false
-tests = []
-note = "Later. mihomo has an OpenVPN outbound since v1.19.25 but takes structured fields; a .ovpn parser with a directive allowlist must be written."
+tests = ["wireguard_and_openvpn_importers_and_two_hop_chain_validation"]
+note = "Strict .ovpn directive allowlist and inline <ca>/<cert>/<key>/<tls-auth> parser; refuses up, down, script-security, plugin, management, and external file paths with clear diagnostics."
 owner_commit = ""
 
 [[capability]]
 id = "proxy"
 title = "Proxies: chains"
 crate_path = "crates/qgateway-proxy"
-surface = "two Proxies in order"
-state = "absent"
+surface = "two Proxies in order via mihomo dialer-proxy"
+state = "tested-offline"
 milestone = false
-tests = []
-note = "Later."
+tests = [
+    "wireguard_and_openvpn_importers_and_two_hop_chain_validation",
+    "unbound_vault_refuses_import_and_written_mihomo_config_respects_enabled_and_chains",
+]
+note = "2-hop chain validation (refuses self-reference, cycles, and >2 hops) wired into mihomo dialer-proxy config."
 owner_commit = ""
 
 [[capability]]
 id = "relay"
 title = "Relays"
 crate_path = "crates/qgateway-relay"
-surface = "deploy forwarding programs to Cloudflare, Vercel, Netlify"
-state = "absent"
+surface = "Cloudflare, Vercel, Netlify forwarding programs with strict Allowlist, constant-time Relay secret, redirect manual, and Terms gate"
+state = "tested-offline"
 milestone = false
-tests = []
-note = "Later. Allowlist, platform secret, terms warning on the page before each deploy. Cloudflare and Vercel terms forbid proxying; the decision is the Owner's."
+tests = [
+    "nist_fips_180_4_vectors",
+    "digests_equal_checks_match_and_mismatch",
+    "migration_creates_relays_table_and_is_idempotent",
+    "deploy_rejects_invalid_name_platform_missing_credential_and_duplicate",
+    "terms_endpoint_returns_warnings_and_rejects_unknown_platform",
+    "terms_gate_blocks_deploy_without_acknowledge_and_succeeds_with_it",
+    "allowlist_validation_and_update_flow",
+    "templates_enforce_cfrelay_rules_for_all_three_platforms",
+    "canary_secrets_never_touch_sqlite_bytes_script_or_list_responses",
+    "deploy_failure_cleans_up_sealed_secrets_and_writes_no_row",
+    "mail_proxy_relay_and_exit_seam_end_to_end",
+]
+note = "Complete Relays backend crate, migration, strict hostname Allowlist, constant-time qgr_ secret, Cloudflare/Vercel/Netlify templates enforcing redirect manual and header stripping, Terms of Service warning gate, /api/relay/* routes, Relay/Index page, and Vault SecretStore seam. Live hosting platform deploy remains manual."
 owner_commit = ""
 
 [[capability]]
 id = "home"
 title = "Home: require a Key locally"
 crate_path = "crates/qgateway"
-surface = "Settings switch: Clients on this machine must send a Key"
-state = "absent"
+surface = "Settings switch: Clients on this machine must send a qgc_ Client Key"
+state = "tested-offline"
 milestone = false
-tests = []
-note = "Later. Off by default. The Guard stops browsers either way; this adds protection against other local processes."
+tests = ["client_keys_sha256_constant_time_verify", "local_key_switch_applies_live_and_enforces_client_keys"]
+note = "Live Settings toggle (home.require_key) enforced on /api/* (exempting /api/version, Owner Sessions, and constant-time verified qgc_ Client Keys)."
 owner_commit = ""
 
 [[capability]]
 id = "home"
 title = "Home: update"
 crate_path = "crates/qgateway"
-surface = "qgateway update"
-state = "absent"
+surface = "qgateway update (C12 checksum verification before replacing binary)"
+state = "tested-offline"
 milestone = false
-tests = []
-note = "Later. Verifies the release checksum before replacing the binary."
+tests = ["c12_update_verifies_checksum_before_replacing_target_binary"]
+note = "Verifies SHA-256 against checksums file before touching target binary; refuses loudly on mismatch leaving target untouched, replaces atomically on match."
 owner_commit = ""

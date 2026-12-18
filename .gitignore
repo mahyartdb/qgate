@@ -18,3 +18,6 @@
 
 # Local SQLite database
 /storage/app/database.sqlite*
+
+# Python bytecode
+__pycache__/

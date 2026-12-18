@@ -88,6 +88,7 @@ pub async fn init(
     // exists. The path in the `.env` is relative to the program folder,
     // which is the base path of the Host and of the Migrations.
     let database = data.join(DATABASE_FILE);
+    let database_existed = database.is_file() && std::fs::metadata(&database).map(|m| m.len() > 0).unwrap_or(false);
 
     // One Owner, ever. The tables may not exist yet, which a fresh install
     // is: that is what the Migrations below are for, so an error here is
@@ -118,11 +119,29 @@ pub async fn init(
         return Ok(2);
     }
 
+    // C11 / DESIGN.md §7: if a non-empty database already existed in the Data
+    // folder before init opened it, make a Backup before running Migrations.
+    if database_existed {
+        let backups = data.join("backups");
+        match crate::console::backup::backup_database_file(&database, &backups).await {
+            Ok(path) => console.line(format!("Backup written before migrations: {}", path.display())),
+            Err(error) => {
+                console.error(format!("qgateway init: could not back up existing database: {error}"));
+                return Ok(2);
+            }
+        }
+    }
+
     // The settings the Migrations run under, written before they run,
     // because the framework's own `migrate` command reads them from here.
     let key = laravel::crypt::Encrypter::generate_key(laravel::crypt::Cipher::Aes256Gcm);
     std::fs::write(&env_file, boot_env(&key, &data_dir))
         .with_context(|| format!("`{}` cannot be written", env_file.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o600));
+    }
 
     // The Migrations, by the framework's own command, as a child of this
     // process. It reads its settings from the `.env` in the folder it
@@ -174,7 +193,18 @@ pub async fn init(
             .await
             .map_err(|error| laravel::Error::msg(format!("the data key could not be sealed: {error}")))?;
 
-            crate::vault::store(&sealed).await
+            crate::vault::store(&sealed).await?;
+
+            let meta_key = crate::console::backup::SCHEMA_VERSION_KEY;
+            let meta_val = env!("CARGO_PKG_VERSION");
+            let now = laravel::now();
+            laravel::db::query!(
+                "INSERT INTO host_meta (key, value, created_at, updated_at) \
+                 VALUES ({meta_key}, {meta_val}, {now}, {now}) \
+                 ON CONFLICT (key) DO UPDATE SET value = {meta_val}, updated_at = {now}"
+            )
+            .statement()
+            .await
         })
         .await;
 

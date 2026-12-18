@@ -1,6 +1,10 @@
+pub mod capabilities;
+pub mod client_keys;
+pub mod console;
 pub mod home;
 pub mod host_identity;
 pub mod identity;
 pub mod log_page;
 pub mod login;
+pub mod password;
 pub mod settings;

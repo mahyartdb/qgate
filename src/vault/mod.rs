@@ -17,7 +17,7 @@
 
 mod service;
 
-pub use service::{Vault, is_open, store, stored};
+pub use service::{Vault, forget_credential, is_open, open_credential, seal_credential, store, stored};
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use laravel::crypt::{Cipher, Encrypter};

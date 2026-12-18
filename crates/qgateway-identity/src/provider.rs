@@ -1,9 +1,6 @@
 use laravel::container::Registrar;
-use laravel::cookie::EncryptCookies;
 use laravel::foundation::ServiceProvider;
-use laravel::http::MiddlewareGroup;
 use laravel::routing::Router;
-use laravel::session::StartSession;
 
 /// Identity's routes, under the Interface's `/api` prefix (DESIGN.md §8).
 ///
@@ -16,15 +13,9 @@ use laravel::session::StartSession;
 /// written by the application's global middleware, so no surface can
 /// forget it.
 fn routes(route: &mut Router) {
-    route
-        .middleware(
-            MiddlewareGroup::new()
-                .with(EncryptCookies::default())
-                .with(StartSession),
-        )
-        .group(|route| {
-            route.post("/identity/generate", handler::generate);
-        });
+    route.group(|route| {
+        route.post("/identity/generate", handler::generate);
+    });
 }
 
 /// The Identity Capability's provider: routes only. Identity keeps

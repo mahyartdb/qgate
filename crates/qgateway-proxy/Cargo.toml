@@ -1,0 +1,23 @@
+[package]
+name = "qgateway-proxy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+description = "The Proxies Capability: mihomo config generation, loopback supervision, imports, Subscriptions and Checks."
+
+[dependencies]
+laravel = { workspace = true, default-features = false, features = ["database-sqlite"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+getrandom = { workspace = true }
+base64 = { workspace = true }
+url = { workspace = true }
+ipnet = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

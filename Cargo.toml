@@ -13,36 +13,71 @@ name = "app"
 # is the application's own package, so `cargo build` at the root still
 # builds the program.
 [workspace]
-members = ["crates/qgateway-identity"]
+members = [
+    "crates/qgateway-identity",
+    "crates/qgateway-llm",
+    "crates/qgateway-mail",
+    "crates/qgateway-proxy",
+    "crates/qgateway-relay",
+]
 
 [workspace.dependencies]
 # The one framework pin, named once: every crate asks for this, so
 # `cargo tree -i laravel-rust` can only ever show one copy.
 laravel = { package = "laravel-rust", version = "=0.3.0" }
-
-[dependencies]
-laravel = { workspace = true, features = ["database-sqlite"] }
-qgateway-identity = { path = "crates/qgateway-identity" }
-mimalloc = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net"] }
 tracing = "0.1"
-
-# The vault's data key is wrapped with the Owner's Password: Argon2id
-# derives the wrapping key (DESIGN.md §7). Slow on purpose, so a stolen
-# database cannot be guessed cheaply. Only what the vault uses is
-# enabled: `alloc` for the raw key-derivation call, and `zeroize`, which
-# wipes a derived key from memory once it is used. Not the string
-# password-hash format, not parallel hashing.
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
-
-# Random bytes for the vault: 32 for the data key and 16 for each salt
-# (DESIGN.md §7). The framework exposes only a random string, and a data
-# key wants raw bytes. Already pinned in the lockfile through the
-# framework; this makes it a dependency of Qgateway's own.
 getrandom = "0.3"
+sha2 = "0.11"
+hex = "0.4"
+subtle = "2.6"
+base64 = "0.23"
+url = "2.5"
+ipnet = "2.12"
+bytes = "1.12"
+futures-util = "0.3"
+regex = "1.13"
+semver = "1.0"
+tempfile = "3.27"
+uuid = { version = "1.29", features = ["v4"] }
+# SOCKS5h for LLM Endpoint Exits through local Proxy listeners (DESIGN.md §9).
+reqwest = { version = "0.13", default-features = false, features = ["socks"] }
+# Email MIME parsing and HTML sanitization for Mailbox (DESIGN.md §6, C10).
+mail-parser = "1"
+ammonia = "4"
+
+[dependencies]
+laravel = { workspace = true, features = ["database-sqlite"] }
+qgateway-identity = { path = "crates/qgateway-identity" }
+qgateway-llm = { path = "crates/qgateway-llm" }
+qgateway-mail = { path = "crates/qgateway-mail" }
+qgateway-proxy = { path = "crates/qgateway-proxy" }
+qgateway-relay = { path = "crates/qgateway-relay" }
+mimalloc = "0.1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+argon2 = { workspace = true }
+getrandom = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+subtle = { workspace = true }
+base64 = { workspace = true }
+url = { workspace = true }
+ipnet = { workspace = true }
+bytes = { workspace = true }
+futures-util = { workspace = true }
+regex = { workspace = true }
+semver = { workspace = true }
+tempfile = { workspace = true }
+uuid = { workspace = true }
+reqwest = { workspace = true }
 
 # `qgateway stop` ends or signals a Host it did not start, and reads when a
 # process began so a reused pid is never signalled by mistake. `std` has

@@ -461,6 +461,13 @@ Read at the pinned framework version and run. Everything else below is a guess w
 - With no `--port`, `start` used port 8000 while the program's `.env` named another, because the launcher had read `.env` from the folder it was run in.
 - A relative `--data-dir` was created beside the program once `start` moved there, not where the person stood.
 
+**Verified 2026-12-17, on Windows**
+- `laravel-rust` 0.3.0's `Registrar::singleton` registers `T` directly (wrapping in `Arc::new` internally), while `singleton_as` registers `Arc<dyn Trait>`. Registering `Arc<Vault>` with `singleton` bound `Arc<Vault>` instead of `Vault`.
+- Attaching `EncryptCookies` + `StartSession` in BOTH `middleware.api` AND a Capability route's own `MiddlewareGroup` runs cookie decryption/session loading twice and breaks Owner session recognition on `/api/*`. Keeping `EncryptCookies + StartSession + unlocked_api + require_key_if_enabled` once on `middleware.api` and registering Capability `/api/*` routes cleanly under `app.routing().api(...)` fixes double-decryption and closes both the locked-Host API leak (F2) and Owner auth on `/api/llm/*` (F1/F5).
+- `middleware.api` runs before route matching (`Request::current_route()` is `None`), so `unlocked_api` matches known Capability `/api/*` prefixes and lets unknown `/api/*` paths fall through to `404` while refusing locked Capability APIs with `503` JSON.
+- `qgateway-llm` enforces Owner-session checks on `POST`/`GET`/`DELETE /api/llm/endpoints` (defaulting unauthenticated callers to `EndpointScope::Program`) and re-validates C9 Program URL policy immediately before upstream dispatch.
+- Real-binary hand-run verified `init`, `doctor`, `backup`, `start`, `status`, `/v1/models` (401 unkeyed, 200 keyed after login + key mint), `POST /api/identity/generate`, `identity:generate`, all 9 Owner pages (`Welcome`, `Console`, `Identity/Index`, `Llm/Index`, `Mail/Index`, `Proxy/Index`, `Relay/Index`, `Settings`, `Log`), `restart` (locking vault so old session cookies redirect to `/login`), and `stop`.
+
 **Verified 2026-12-15, on Windows**
 - A provider's `routing().api()` routes get the `/api` prefix and the `api` group like the application's own: `laravel-rust-http-0.3.0/src/routing/files.rs:33,106`. One group per Capability — `EncryptCookies`, `StartSession`, the global Guard — gives the Console its Session on the same handler a Client reaches with none. `crates/qgateway-identity/src/provider.rs`.
 - `StartSession` writes a fresh row for a request with no session cookie, and the framework's lottery garbage-collects expired rows on 2 of 100 requests. `laravel-rust-http-0.3.0/src/session/middleware.rs:147,196`; `laravel-rust-0.3.0/src/session/database.rs:60`.

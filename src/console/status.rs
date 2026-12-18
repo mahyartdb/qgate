@@ -82,6 +82,72 @@ pub async fn status(
     }
 }
 
+/// Stop the Host recorded in `data_dir`, if one is running, and wait until its
+/// loopback port closes (up to 10 seconds).
+///
+/// Shared by `qgateway stop` and `qgateway restart`.
+pub async fn stop_host(data_dir: &std::path::Path, console: &mut Console) -> laravel::Result<u8> {
+    let host = match find(data_dir) {
+        Found::Host(host) => host,
+        Found::NoHost(message) => {
+            console.error(format!(
+                "{message}\n  There is nothing to stop. Start it with: qgateway start"
+            ));
+            return Ok(2);
+        }
+    };
+
+    let pid = host.pid;
+    if process::NOT_BUILT_ON {
+        console.error(format!(
+            "Qgateway is running (pid {pid}), but qgateway stop is not built for this system yet. \
+             Nothing was stopped. End the process from your process list or activity monitor \
+             instead."
+        ));
+        return Ok(3);
+    }
+
+    match process::stop(pid, &host.started) {
+        Stopped::Yes => {
+            console.line(format!("Qgateway (pid {pid}) is stopping."));
+            #[cfg(target_os = "linux")]
+            console.error("  It finishes the requests it is serving first.");
+            #[cfg(windows)]
+            console.error(
+                "  On Windows a Host has no console and cannot be asked to stop gently: \
+                           it was ended, and a request in flight was cut off.",
+            );
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                if Probe::ask(&host.address) == Probe::Closed {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Ok(0)
+        }
+        Stopped::AlreadyGone => {
+            console.error(format!(
+                "Qgateway is not running. The process with pid {pid} has already ended, \
+                 and the pid file was stale.\n  \
+                 Nothing was stopped. Start it with: qgateway start"
+            ));
+            RunningHost::remove(data_dir);
+            Ok(2)
+        }
+        Stopped::Reused => {
+            console.error(format!(
+                "Qgateway is not running, and it was not stopped: pid {pid} now belongs to \
+                 another program, so it was left alone.\n  \
+                 The pid file was stale and has been removed."
+            ));
+            RunningHost::remove(data_dir);
+            Ok(2)
+        }
+    }
+}
+
 /// Ask the running Host to stop.
 ///
 /// How depends on the system, and the difference is not hidden:
@@ -113,55 +179,5 @@ pub async fn stop(
             return Ok(2);
         }
     };
-    let host = match find(&data) {
-        Found::Host(host) => host,
-        Found::NoHost(message) => {
-            console.error(format!(
-                "{message}\n  There is nothing to stop. Start it with: qgateway start"
-            ));
-            return Ok(2);
-        }
-    };
-
-    let pid = host.pid;
-    if process::NOT_BUILT_ON {
-        console.error(format!(
-            "Qgateway is running (pid {pid}), but qgateway stop is not built for this system yet. \
-             Nothing was stopped. End the process from your process list or activity monitor \
-             instead."
-        ));
-        return Ok(3);
-    }
-
-    match process::stop(pid, &host.started) {
-        Stopped::Yes => {
-            console.line(format!("Qgateway (pid {pid}) is stopping."));
-            #[cfg(target_os = "linux")]
-            console.error("  It finishes the requests it is serving first.");
-            #[cfg(windows)]
-            console.error(
-                "  On Windows a Host has no console and cannot be asked to stop gently: \
-                           it was ended, and a request in flight was cut off.",
-            );
-            Ok(0)
-        }
-        Stopped::AlreadyGone => {
-            console.error(format!(
-                "Qgateway is not running. The process with pid {pid} has already ended, \
-                 and the pid file was stale.\n  \
-                 Nothing was stopped. Start it with: qgateway start"
-            ));
-            RunningHost::remove(&data);
-            Ok(2)
-        }
-        Stopped::Reused => {
-            console.error(format!(
-                "Qgateway is not running, and it was not stopped: pid {pid} now belongs to \
-                 another program, so it was left alone.\n  \
-                 The pid file was stale and has been removed."
-            ));
-            RunningHost::remove(&data);
-            Ok(2)
-        }
-    }
+    stop_host(&data, console).await
 }

@@ -19,11 +19,45 @@ pub struct CapabilityPage {
 }
 
 /// The Capabilities, in Menu order.
-pub const PAGES: &[CapabilityPage] = &[CapabilityPage {
-    id: "identity",
-    title: "Identity",
-    page: "Identity/Index",
-    href: "/identity",
-    api_prefix: "/api/identity",
-    command: "identity",
-}];
+pub const PAGES: &[CapabilityPage] = &[
+    CapabilityPage {
+        id: "identity",
+        title: "Identity",
+        page: "Identity/Index",
+        href: "/identity",
+        api_prefix: "/api/identity",
+        command: "identity",
+    },
+    CapabilityPage {
+        id: "llm",
+        title: "LLM",
+        page: "Llm/Index",
+        href: "/llm",
+        api_prefix: "/api/llm",
+        command: "llm",
+    },
+    CapabilityPage {
+        id: "mail",
+        title: "Mailbox",
+        page: "Mail/Index",
+        href: "/mail",
+        api_prefix: "/api/mail",
+        command: "mail",
+    },
+    CapabilityPage {
+        id: "proxy",
+        title: "Proxies",
+        page: "Proxy/Index",
+        href: "/proxy",
+        api_prefix: "/api/proxy",
+        command: "proxy",
+    },
+    CapabilityPage {
+        id: "relay",
+        title: "Relays",
+        page: "Relay/Index",
+        href: "/relay",
+        api_prefix: "/api/relay",
+        command: "relay",
+    },
+];
