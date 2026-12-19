@@ -22,6 +22,94 @@ use crate::mihomo::LOOPBACK_HOST;
 /// Default graceful stop grace period before force-kill on Unix.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
+/// A Windows Job Object holding one supervised child. Dropping it closes the
+/// last handle, and `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` ends every process
+/// in the Job, so a Host that dies without running its shutdown still takes
+/// its Dependencies with it. That is the Windows half of the guarantee
+/// `process_group(0)` gives on Unix.
+#[cfg(windows)]
+struct ChildJob(windows_sys::Win32::Foundation::HANDLE);
+
+// SAFETY: a Job handle is a kernel object with no thread affinity: any
+// thread may close it, and nothing else is ever done with it.
+#[cfg(windows)]
+unsafe impl Send for ChildJob {}
+#[cfg(windows)]
+unsafe impl Sync for ChildJob {}
+
+#[cfg(windows)]
+impl ChildJob {
+    /// Put the running process `pid` in a new Job. Fails when the process
+    /// has already exited, is already in a Job that cannot nest, or the
+    /// system refuses the Job.
+    fn assign(name: &str, pid: u32) -> Result<Self, String> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+
+        // SAFETY: every handle is checked before use and closed on every
+        // path that leaves it behind. Each pointer is to a local value of
+        // the type the call asks for.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(format!("CreateJobObjectW failed: {}", std::io::Error::last_os_error()));
+            }
+            let handle = ChildJob(job);
+
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(),
+                u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).unwrap_or(u32::MAX),
+            ) == 0
+            {
+                return Err(format!(
+                    "SetInformationJobObject failed for Dependency `{name}`: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+
+            let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            if process.is_null() {
+                return Err(format!(
+                    "OpenProcess failed for Dependency `{name}` (pid {pid}): {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            if AssignProcessToJobObject(job, process) == 0 {
+                let error = std::io::Error::last_os_error();
+                CloseHandle(process);
+                return Err(format!(
+                    "AssignProcessToJobObject failed for Dependency `{name}` (pid {pid}): {error}"
+                ));
+            }
+            CloseHandle(process);
+            Ok(handle)
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ChildJob {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from `CreateJobObjectW` and is closed once, here.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// On Unix the process group `Process` starts each child in is the whole
+/// guarantee, so there is nothing to hold.
+#[cfg(not(windows))]
+type ChildJob = ();
+
 /// Exponential backoff policy for restarting crashed Dependency children.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RestartPolicy {
@@ -128,6 +216,8 @@ pub struct SupervisorTickReport {
 struct ManagedChild {
     spec: ChildSpec,
     process: Option<RunningProcess>,
+    /// Held, never read: dropping it closes the Job and kills the child.
+    job: Option<ChildJob>,
     state: ProcessState,
     restarts: u32,
     next_restart_at: Option<Instant>,
@@ -139,6 +229,18 @@ impl ManagedChild {
         self.process.as_ref().and_then(RunningProcess::id)
     }
 
+    fn running(spec: ChildSpec, running: RunningProcess, job: Option<ChildJob>) -> Self {
+        Self {
+            spec,
+            process: Some(running),
+            job,
+            state: ProcessState::Running,
+            restarts: 0,
+            next_restart_at: None,
+            last_error: None,
+        }
+    }
+
     fn snapshot(&self) -> ProcessSnapshot {
         ProcessSnapshot {
             name: self.spec.name.clone(),
@@ -148,6 +250,38 @@ impl ManagedChild {
             last_error: self.last_error.clone(),
         }
     }
+}
+
+/// Start one supervised child process and drop its output receiver so
+/// long-running daemons never accumulate output chunks in memory. On
+/// Windows the returned [`ChildJob`] must outlive the process: dropping it
+/// kills the child.
+fn spawn(spec: &ChildSpec) -> Result<(RunningProcess, Option<ChildJob>), String> {
+    let mut proc_args = Vec::with_capacity(spec.args.len() + 1);
+    proc_args.push(spec.program.to_string_lossy().into_owned());
+    proc_args.extend(spec.args.iter().cloned());
+
+    let mut running = Process::new(proc_args)
+        .forever()
+        .quietly()
+        .start()
+        .map_err(|e| format!("failed to start Dependency `{}`: {e}", spec.name))?;
+    drop(running.chunks());
+
+    // A Dependency that cannot be put in a Job still runs: it only loses
+    // the die-with-the-Host guarantee, which is not worth refusing it for.
+    #[cfg(windows)]
+    let job = running.id().and_then(|pid| match ChildJob::assign(&spec.name, pid) {
+        Ok(job) => Some(job),
+        Err(error) => {
+            tracing::warn!(dependency = %spec.name, pid, "child will not die with the Host: {error}");
+            None
+        }
+    });
+    #[cfg(not(windows))]
+    let job = None;
+
+    Ok((running, job))
 }
 
 /// Host-owned Dependency process supervisor.
@@ -195,19 +329,7 @@ impl Supervisor {
 
     /// Start (or cleanly replace) a supervised Dependency child.
     pub fn start(&self, spec: ChildSpec) -> Result<ProcessSnapshot, String> {
-        let mut proc_args = Vec::with_capacity(spec.args.len() + 1);
-        proc_args.push(spec.program.to_string_lossy().into_owned());
-        proc_args.extend(spec.args.iter().cloned());
-
-        let mut running = Process::new(proc_args)
-            .forever()
-            .quietly()
-            .start()
-            .map_err(|e| format!("failed to start Dependency `{}`: {e}", spec.name))?;
-
-        // Drop the chunk receiver so long-running daemons never accumulate
-        // output chunks in memory.
-        drop(running.chunks());
+        let (running, job) = spawn(&spec)?;
 
         let mut guard = self
             .children
@@ -222,17 +344,7 @@ impl Supervisor {
             restarts: 0,
             last_error: None,
         };
-        guard.insert(
-            spec.name.clone(),
-            ManagedChild {
-                spec,
-                process: Some(running),
-                state: ProcessState::Running,
-                restarts: 0,
-                next_restart_at: None,
-                last_error: None,
-            },
-        );
+        guard.insert(spec.name.clone(), ManagedChild::running(spec, running, job));
         drop(guard);
 
         if let Some(previous) = old
@@ -279,13 +391,9 @@ impl Supervisor {
 
                 if let Some(due) = child.next_restart_at {
                     if now >= due {
-                        let mut proc_args = Vec::with_capacity(child.spec.args.len() + 1);
-                        proc_args.push(child.spec.program.to_string_lossy().into_owned());
-                        proc_args.extend(child.spec.args.iter().cloned());
-
-                        match Process::new(proc_args).forever().quietly().start() {
-                            Ok(mut running) => {
-                                drop(running.chunks());
+                        match spawn(&child.spec) {
+                            Ok((running, job)) => {
+                                child.job = job;
                                 child.restarts = child.restarts.saturating_add(1);
                                 child.process = Some(running);
                                 child.state = ProcessState::Running;

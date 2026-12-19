@@ -733,3 +733,470 @@ fn all_capability_commands_dispatch_and_report_when_host_is_down() {
         );
     }
 }
+
+/// A mock LLM upstream that always answers one fixed status and JSON body,
+/// and counts the calls it received.
+async fn spawn_mock_llm_upstream_answering(status: &'static str, body: &'static str) -> (String, Arc<Mutex<usize>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(Mutex::new(0_usize));
+    let hits_bg = Arc::clone(&hits);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            *hits_bg.lock().unwrap() += 1;
+            let mut buf = vec![0_u8; 16 * 1024];
+            let _ = socket.read(&mut buf).await;
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+        }
+    });
+
+    (format!("http://{addr}"), hits)
+}
+
+/// The LLM failover list, end to end through the real application: the
+/// `llm_failovers` table is migrated beside every other table, the three
+/// management routes answer through the real `api` middleware stack (Owner
+/// Session, vault lock, the Log), and a 503 on the primary is answered by the
+/// fallback with its own Credential opened from the real vault (DESIGN.md §9).
+#[laravel::test]
+async fn llm_failover_list_falls_back_before_commit_through_the_real_seams(app: Application) {
+    let logged_in = log_in_owner(&app).await;
+    let (fallback_url, seen_auth) = spawn_mock_llm_upstream().await;
+    let (primary_url, primary_hits) =
+        spawn_mock_llm_upstream_answering("503 Service Unavailable", r#"{"error":{"message":"primary is down"}}"#)
+            .await;
+
+    let create_endpoint = |name: &'static str, url: &str| {
+        let url = url.to_owned();
+        app.post("/api/llm/endpoints")
+            .with_cookies_from(&logged_in)
+            .header("Origin", console_origin())
+            .header("Content-Type", "application/json")
+            .body(
+                json!({
+                    "name": name,
+                    "base_url": url,
+                    "shape": "openai",
+                    "credential": CANARY_CRED,
+                    "owner_owned": true,
+                    "models": [{ "model_id": "gpt-4o" }]
+                })
+                .to_string(),
+            )
+    };
+
+    let primary = create_endpoint("fail-primary", &primary_url).await;
+    assert_eq!(primary.status(), 201, "create primary: {}", primary.text());
+    let primary_id = primary.json()["data"]["id"].as_i64().unwrap();
+    let fallback = create_endpoint("fail-fallback", &fallback_url).await;
+    assert_eq!(fallback.status(), 201, "create fallback: {}", fallback.text());
+    let fallback_id = fallback.json()["data"]["id"].as_i64().unwrap();
+
+    // The table is migrated beside the package's other four.
+    let failover_table: i64 =
+        db::query!("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'llm_failovers'")
+            .scalar()
+            .await
+            .unwrap()
+            .unwrap_or(0);
+    assert_eq!(failover_table, 1);
+
+    let key_resp = app
+        .post("/api/llm/keys")
+        .with_cookies_from(&logged_in)
+        .header("Origin", console_origin())
+        .header("Content-Type", "application/json")
+        .body(
+            json!({
+                "name": "failover-e2e",
+                "allowed_models": ["fail-primary/gpt-4o", "fail-fallback/gpt-4o"]
+            })
+            .to_string(),
+        )
+        .await;
+    assert_eq!(key_resp.status(), 201, "create key: {}", key_resp.text());
+    let llm_key = key_resp.json()["key"].as_str().unwrap().to_owned();
+
+    // An unlocked Owner replaces the global list; the answer is the saved list.
+    let saved = app
+        .put("/api/llm/failovers")
+        .with_cookies_from(&logged_in)
+        .header("Origin", console_origin())
+        .header("Content-Type", "application/json")
+        .body(
+            json!({ "key_id": null, "triples": [{ "endpoint_id": fallback_id, "model_id": "gpt-4o", "level": null }] })
+                .to_string(),
+        )
+        .await;
+    assert_eq!(saved.status(), 200, "put failovers: {}", saved.text());
+    assert_eq!(saved.json()["data"][0]["endpoint_id"], fallback_id);
+    assert_eq!(saved.json()["data"][0]["position"], 1);
+    saved.assert_dont_see(CANARY_CRED);
+
+    let listed = app
+        .get("/api/llm/failovers")
+        .with_cookies_from(&logged_in)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(listed["data"].as_array().unwrap().len(), 1);
+    assert_ne!(listed["data"][0]["endpoint_id"], primary_id);
+
+    // The Log carries the Request's name (DESIGN.md §10): one accepted write, one row.
+    let logged: i64 = db::query!("SELECT COUNT(*) AS count FROM requests_log WHERE action = 'llm.failovers'")
+        .scalar()
+        .await
+        .unwrap()
+        .unwrap_or(0);
+    assert_eq!(logged, 1, "PUT /api/llm/failovers writes one Log row");
+
+    // The primary answers 503; the client gets the fallback's 200.
+    let chat = app
+        .post("/v1/chat/completions")
+        .header("Authorization", format!("Bearer {llm_key}"))
+        .header("Content-Type", "application/json")
+        .body(
+            json!({ "model": "fail-primary/gpt-4o", "messages": [{ "role": "user", "content": "ping" }] }).to_string(),
+        )
+        .await;
+    assert_eq!(chat.status(), 200, "failover call: {}", chat.text());
+    assert_eq!(chat.json()["choices"][0]["message"]["content"], "pong");
+    assert_eq!(*primary_hits.lock().unwrap(), 1);
+    assert!(
+        seen_auth.lock().unwrap().iter().any(|h| h.contains(CANARY_CRED)),
+        "the fallback received its Credential, opened from the real vault"
+    );
+
+    // Both attempts are in `llm_requests`: the failed primary, then the fallback.
+    let rows = db::query!("SELECT endpoint, status_code, outcome FROM llm_requests ORDER BY id ASC")
+        .select()
+        .await
+        .unwrap();
+    let attempts: Vec<(String, i64, String)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.try_get::<String>("endpoint").unwrap(),
+                row.try_get::<i64>("status_code").unwrap(),
+                row.try_get::<String>("outcome").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        attempts,
+        vec![
+            ("fail-primary".to_owned(), 503, "error".to_owned()),
+            ("fail-fallback".to_owned(), 200, "failed-over".to_owned()),
+        ]
+    );
+
+    // Removing the list is the Owner's write too.
+    let removed = app
+        .delete("/api/llm/failovers")
+        .with_cookies_from(&logged_in)
+        .header("Origin", console_origin())
+        .header("Content-Type", "application/json")
+        .body("{}")
+        .await;
+    assert_eq!(removed.status(), 200, "delete failovers: {}", removed.text());
+    let after = app
+        .get("/api/llm/failovers")
+        .with_cookies_from(&logged_in)
+        .await
+        .assert_ok()
+        .json();
+    assert!(after["data"].as_array().unwrap().is_empty());
+
+    // Without the list the primary's 503 is the client's answer: no failover.
+    let alone = app
+        .post("/v1/chat/completions")
+        .header("Authorization", format!("Bearer {llm_key}"))
+        .header("Content-Type", "application/json")
+        .body(
+            json!({ "model": "fail-primary/gpt-4o", "messages": [{ "role": "user", "content": "ping" }] }).to_string(),
+        )
+        .await;
+    assert_eq!(alone.status(), 503, "no list, no failover: {}", alone.text());
+    assert_eq!(*primary_hits.lock().unwrap(), 2);
+
+    // A locked Host refuses the failover routes like every other `/api/llm/*` route (F2).
+    app::testing::restart_the_host().await;
+    let locked_get = app.get("/api/llm/failovers").with_cookies_from(&logged_in).await;
+    assert_eq!(
+        locked_get.status(),
+        503,
+        "locked Host must refuse GET /api/llm/failovers with 503"
+    );
+    let locked_put = app
+        .put("/api/llm/failovers")
+        .with_cookies_from(&logged_in)
+        .header("Origin", console_origin())
+        .header("Content-Type", "application/json")
+        .body("{}")
+        .await;
+    assert_eq!(
+        locked_put.status(),
+        503,
+        "locked Host must refuse PUT /api/llm/failovers with 503"
+    );
+    let locked_delete = app
+        .delete("/api/llm/failovers")
+        .with_cookies_from(&logged_in)
+        .header("Origin", console_origin())
+        .header("Content-Type", "application/json")
+        .body("{}")
+        .await;
+    assert_eq!(
+        locked_delete.status(),
+        503,
+        "locked Host must refuse DELETE /api/llm/failovers with 503"
+    );
+}
+
+/// `/v1/responses` end to end through the real application: the Endpoint and
+/// the LLM Key are made by an unlocked Owner over the real `api` stack, the
+/// Responses request is answered from an OpenAI Endpoint, and the answer is
+/// the Responses shape with normalised usage (DESIGN.md §9).
+#[laravel::test]
+async fn llm_responses_shape_answers_through_the_real_seams(app: Application) {
+    let logged_in = log_in_owner(&app).await;
+    let (upstream_url, seen_auth) = spawn_mock_llm_upstream().await;
+
+    // Without a Key the route is refused like every `/v1` route.
+    app.post("/v1/responses")
+        .header("Content-Type", "application/json")
+        .body(json!({ "model": "resp/gpt-4o", "input": "ping" }).to_string())
+        .await
+        .assert_unauthorized();
+
+    let ep = app
+        .post("/api/llm/endpoints")
+        .with_cookies_from(&logged_in)
+        .header("Origin", console_origin())
+        .header("Content-Type", "application/json")
+        .body(
+            json!({
+                "name": "resp",
+                "base_url": upstream_url,
+                "shape": "openai",
+                "credential": CANARY_CRED,
+                "owner_owned": true,
+                "models": [{ "model_id": "gpt-4o" }]
+            })
+            .to_string(),
+        )
+        .await;
+    assert_eq!(ep.status(), 201, "create endpoint: {}", ep.text());
+    ep.assert_dont_see(CANARY_CRED);
+
+    let key_resp = app
+        .post("/api/llm/keys")
+        .with_cookies_from(&logged_in)
+        .header("Origin", console_origin())
+        .header("Content-Type", "application/json")
+        .body(json!({ "name": "resp-e2e-key", "allowed_models": ["resp/gpt-4o"] }).to_string())
+        .await;
+    assert_eq!(key_resp.status(), 201, "create key: {}", key_resp.text());
+    let llm_key = key_resp.json()["key"].as_str().unwrap().to_owned();
+
+    // A Responses request in typed-item form, answered in the Responses shape.
+    let answer = app
+        .post("/v1/responses")
+        .header("Authorization", format!("Bearer {llm_key}"))
+        .header("Content-Type", "application/json")
+        .body(
+            json!({
+                "model": "resp/gpt-4o",
+                "instructions": "Be terse.",
+                "input": [{
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": "ping" }]
+                }]
+            })
+            .to_string(),
+        )
+        .await;
+    assert_eq!(answer.status(), 200, "responses call: {}", answer.text());
+    let body = answer.json();
+    assert_eq!(body["object"], "response", "got: {body}");
+    assert_eq!(body["status"], "completed");
+    assert!(
+        body["id"].as_str().is_some_and(|id| id.starts_with("resp_")),
+        "got: {body}"
+    );
+    assert_eq!(body["model"], "resp/gpt-4o");
+    assert_eq!(body["output"][0]["type"], "message");
+    assert_eq!(body["output"][0]["role"], "assistant");
+    assert_eq!(body["output"][0]["content"][0]["type"], "output_text");
+    assert_eq!(body["output"][0]["content"][0]["text"], "pong");
+    assert_eq!(body["usage"]["input_tokens"], 4, "got: {}", body["usage"]);
+    assert_eq!(body["usage"]["output_tokens"], 2);
+    assert_eq!(body["usage"]["total_tokens"], 6);
+
+    // The Endpoint was called with the Credential opened from the real vault.
+    assert!(
+        seen_auth.lock().unwrap().iter().any(|h| h.contains(CANARY_CRED)),
+        "upstream received decrypted Credential from vault"
+    );
+
+    // `previous_response_id` is refused through the real seams too.
+    let continued = app
+        .post("/v1/responses")
+        .header("Authorization", format!("Bearer {llm_key}"))
+        .header("Content-Type", "application/json")
+        .body(json!({ "model": "resp/gpt-4o", "input": "again", "previous_response_id": body["id"] }).to_string())
+        .await;
+    assert_eq!(continued.status(), 400, "{}", continued.text());
+    assert_eq!(
+        continued.json()["error"]["message"],
+        "previous_response_id is not supported: Qgateway does not store input items; send the full input each time."
+    );
+
+    // The Log's LLM table has the row; the shared Log has none for it.
+    let llm_rows: i64 = db::query!("SELECT COUNT(*) FROM llm_requests WHERE endpoint = 'resp'")
+        .scalar()
+        .await
+        .unwrap()
+        .unwrap_or(0);
+    assert_eq!(llm_rows, 1);
+    assert!(answer.text().find(&llm_key).is_none(), "the Key is never echoed");
+}
+
+/// A mock Cloudflare API on `127.0.0.1:0` that answers the four calls a
+/// deploy makes, and records each request's method, path and headers.
+async fn spawn_mock_cloudflare_api(
+    subdomain: &'static str,
+) -> (String, Arc<Mutex<Vec<(String, String, Vec<String>)>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_bg = Arc::clone(&seen);
+
+    let answers = [
+        r#"{"success":true,"errors":[],"result":[{"id":"e2e_account_00000000000000000000"}]}"#.to_owned(),
+        r#"{"success":true,"errors":[],"result":{"id":"e2e-relay"}}"#.to_owned(),
+        r#"{"success":true,"errors":[],"result":{"enabled":true,"previews_enabled":false}}"#.to_owned(),
+        format!(r#"{{"success":true,"errors":[],"result":{{"subdomain":"{subdomain}"}}}}"#),
+    ];
+
+    tokio::spawn(async move {
+        for body in answers {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0_u8; 64 * 1024];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let mut lines = req.lines();
+            let first = lines.next().unwrap_or_default().to_owned();
+            let headers: Vec<String> = lines
+                .take_while(|line| !line.is_empty())
+                .filter(|line| line.starts_with("authorization:") || line.starts_with("content-type:"))
+                .map(ToOwned::to_owned)
+                .collect();
+            let mut parts = first.split_whitespace();
+            let method = parts.next().unwrap_or_default().to_owned();
+            let path = parts.next().unwrap_or_default().to_owned();
+            seen_bg.lock().unwrap().push((method, path, headers));
+
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+        }
+    });
+
+    (format!("http://{addr}"), seen)
+}
+
+/// The live `HttpDeployTransport` reaches a platform API through the
+/// `DeployTransport` seam with the real application booted, without any
+/// change to the application's own binding: the transport is built here,
+/// pointed at a local mock, and called as the trait object the service
+/// takes. No request is made to the real Cloudflare (DESIGN.md §8, C9).
+#[laravel::test]
+async fn live_deploy_transport_deploys_through_the_seam_against_a_mock_platform(app: Application) {
+    let (cf_api, seen) = spawn_mock_cloudflare_api("e2e-owner").await;
+
+    let transport: Arc<dyn qgateway_relay::DeployTransport> = Arc::new(
+        qgateway_relay::HttpDeployTransport::new()
+            .with_base_url(qgateway_relay::Platform::Cloudflare, &cf_api)
+            .expect("the mock's base URL is a valid base URL"),
+    );
+
+    let relay_credential = "e2e-relay-platform-credential-NEVER-LOG-3311";
+    let relay_secret = "qgr_e2eRelaySecretNEVER-LOG-77af";
+    let script = qgateway_relay::script_for(qgateway_relay::Platform::Cloudflare, &["api.example.com".to_owned()]);
+
+    // The same await the Relay service makes: a deploy through the trait object.
+    let outcome = app
+        .scope(async || {
+            qgateway_relay::DeployTransport::deploy(
+                transport.as_ref(),
+                qgateway_relay::Platform::Cloudflare,
+                "e2e-relay",
+                &script,
+                relay_secret,
+                relay_credential,
+            )
+            .await
+        })
+        .await
+        .expect("the mock platform accepts the deploy");
+
+    // The endpoint URL is derived from what the platform answered.
+    assert_eq!(outcome.endpoint_url, "https://e2e-relay.e2e-owner.workers.dev");
+    assert_eq!(outcome.platform_resource_id, None);
+
+    let requests = seen.lock().unwrap().clone();
+    let paths: Vec<&str> = requests.iter().map(|(_, path, _)| path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "/accounts",
+            "/accounts/e2e_account_00000000000000000000/workers/scripts/e2e-relay",
+            "/accounts/e2e_account_00000000000000000000/workers/scripts/e2e-relay/subdomain",
+            "/accounts/e2e_account_00000000000000000000/workers/subdomain",
+        ]
+    );
+    for (method, path, headers) in &requests {
+        assert!(
+            headers
+                .iter()
+                .any(|header| header.eq_ignore_ascii_case(&format!("authorization: Bearer {relay_credential}"))),
+            "{method} {path} must carry the Credential as a Bearer header"
+        );
+        assert!(
+            !path.contains(relay_credential) && !path.contains(relay_secret),
+            "no secret in a URL"
+        );
+    }
+    assert!(
+        requests[1]
+            .2
+            .iter()
+            .any(|header| header.starts_with("content-type: multipart/form-data; boundary=")),
+        "the Worker is uploaded as multipart"
+    );
+
+    // The application's own binding is untouched: a deploy over the API
+    // still meets the default transport, which refuses honestly.
+    let refused = app.post("/api/relay/deploy").await;
+    assert_ne!(
+        refused.status(),
+        200,
+        "the application's binding is not replaced by this test"
+    );
+}

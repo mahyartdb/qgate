@@ -201,7 +201,7 @@ qgateway update        later
 
 `start` spawns the binary with `serve`, detached, waits until the Host answers `GET /__qgateway`, then writes a pid file in the Data folder and prints the Qgateway address plus how to stop. There is no control token and no stop route. The pid file holds three lines: the pid, the address, and when the process started. The address is what `status` trusts to say a Host is there. The start time is what `stop` trusts to end the right process, because an operating system hands a pid out again.
 
-`stop` reads the pid file and ends only the process that started when the file says. On Linux it sends `SIGTERM`, which the framework's `serve` treats as a graceful shutdown, so requests in flight finish. On Windows there is no signal to send a process with no console, so `stop` ends the process and says so; a request in flight is cut off. On macOS `stop` is not built yet and says so. The pid file is left in place; `status` reports the Host running until it has gone, then finds the file stale and removes it.
+`stop` reads the pid file and ends only the process that started when the file says. On Linux and macOS it sends `SIGTERM`, which the framework's `serve` treats as a graceful shutdown, so requests in flight finish. On Windows there is no signal to send a process with no console, so `stop` ends the process and says so; a request in flight is cut off. The pid file is left in place; `status` reports the Host running until it has gone, then finds the file stale and removes it.
 
 **The Host is the only writer.** Commands for Requests, which are routes in the application crate (`#[command("start")]`, `#[command("stop")]`, ... for lifecycle, and one command per Request dispatched over HTTP), are HTTP clients. They never open the database. With the Host down they say: `Qgateway is not running. Run qgateway start.`
 
@@ -478,9 +478,9 @@ Read at the pinned framework version and run. Everything else below is a guess w
 - Identity as one Request three ways, against the real binary: a guest Client POST, the Console's POST with its Session, and `qgateway identity:generate` against a running Host all print the same JSON shape; the Log row `identity.generate` is written for each; a restart sends the Owner back to the login page.
 
 **Written and not run**
-- The Linux half of `start` and `stop`: `SIGTERM` through `libc::kill`, and the start time read from field 22 of `/proc/<pid>/stat` (`proc_pid_stat(5)`). Read from the `libc` 0.2.191 source and the manual, compiled on no machine, run on none. CI on `ubuntu-latest` is the first compile.
-- The macOS half is not written. `start` and `stop` refuse with a message and exit 3 there.
-- Whether the Host survives its terminal closing on Linux. `start` gives it a new process group and no terminal handles, but `stop` and the detach have only been reasoned about, never run.
+- The Linux half of `start` and `stop`: `SIGTERM` through `libc::kill`, and the start time read from field 22 of `/proc/<pid>/stat` (`proc_pid_stat(5)`). Compiled for `x86_64-unknown-linux-gnu` on 2026-12-19 (`cargo check --target`), executed on no machine. CI on `ubuntu-latest` is the first run.
+- The macOS half, written 2026-12-19: `SIGTERM` through `libc::kill`, and the start time read through `proc_pidinfo(PROC_PIDTBSDINFO)` (`pbi_start_tvsec`/`pbi_start_tvusec`, epoch seconds) — the pinned `libc 0.2.191` carries no apple `kinfo_proc`, so libproc was used instead of `sysctl`. Compiled for `x86_64-apple-darwin` and `aarch64-apple-darwin` on 2026-12-19, executed on no machine. A short `proc_pidinfo` read (a sandboxed process) reads as `None`, which fails closed: `stop` says `AlreadyGone` rather than signalling a stranger.
+- Whether the Host survives its terminal closing on Linux or macOS. `start` gives it a new process group and no terminal handles, but `stop` and the detach have only been reasoned about, never run.
 
 **Verified by building, still to do**
 - A backend crate registering routes from a service provider, with the application crate serving its pages. This is the first step of milestone one and the thing that decides §2.
@@ -506,7 +506,7 @@ Each step ends with its gate green before the next begins.
 |---|------|------|
 | 1 | Pin `laravel-rust = "=0.3.0"`, commit the lockfile, add `rust-toolchain.toml`, commit the skeleton as the base | fresh clone builds; `cargo tree` shows one laravel-rust; `rustc --version` matches the file |
 | 2 | `qgateway init`: writes `.env` (production, debug off), creates the Data folder, runs Migrations, creates the Owner, prints the Setup password | running it twice refuses the second time |
-| 3 | `qgateway start` detached, `status`, `stop`; pid file with the process start time; the Host started from the program's own folder | works from a foreign working directory on all three systems; no orphan after the window that started it is closed. Done on Windows, by hand, 2026-12-13. Linux is written and unrun. macOS is not built |
+| 3 | `qgateway start` detached, `status`, `stop`; pid file with the process start time; the Host started from the program's own folder | works from a foreign working directory on all three systems; no orphan after the window that started it is closed. Done on Windows, by hand, 2026-12-13. Linux and macOS are written and cross-checked, unrun |
 | 4 | The Guard and the CORS allowlist | the table in §4 fails and passes as written; `Origin: null`, `Host: evil.com`, a cross-site GET, and a raw SDK call to `/v1` with a Key |
 | 5 | One dummy Request through the registry: Interface, Console and Command | one implementation, one Log row; a Command with the Host down says so |
 | 6 | Settings snapshot and vault locked at boot | changing a Setting applies live; a locked Host serves only login and static files |

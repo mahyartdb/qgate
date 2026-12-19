@@ -9,10 +9,9 @@
 ///
 /// Both read when a process started. A pid is a number the operating
 /// system hands out again, and without that reading `stop` could signal
-/// whichever process has an old one now. Windows and Linux are built.
-/// macOS keeps the start time behind `sysctl`, in a struct that is not
-/// read here yet, so both commands refuse instead.
-pub const NOT_BUILT_ON: bool = cfg!(not(any(windows, target_os = "linux")));
+/// whichever process has an old one now. Windows, Linux and macOS are
+/// built; anywhere else both commands refuse.
+pub const NOT_BUILT_ON: bool = cfg!(not(any(windows, target_os = "linux", target_os = "macos")));
 
 /// When the process with this pid started, in the operating system's own
 /// units. Compared for equality only; never shown to a person. `None`
@@ -108,22 +107,10 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod platform {
     pub fn started(pid: u32) -> Option<String> {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        // Field (2), the executable's name, sits in parentheses and may
-        // hold spaces and parentheses of its own, so every field after it
-        // is counted from the last ')'.
-        let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
-        let state = fields.next()?;
-        // A process that has exited but not been waited for keeps its entry.
-        if matches!(state, "Z" | "X" | "x") {
-            return None;
-        }
-        // (3) state is the first field after the name, so (22) starttime
-        // is the twentieth.
-        fields.nth(19).map(str::to_owned)
+        super::read_start_time(pid)
     }
 
     /// The signal the framework's `serve` shuts down on, gracefully.
@@ -135,7 +122,45 @@ mod platform {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn read_start_time(pid: u32) -> Option<String> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is a local value of the size the call asks for.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int,
+        )
+    };
+    // Nothing has the pid when the call reads nothing. A process that has
+    // exited but not been waited for still answers, as a zombie.
+    if read as usize != std::mem::size_of::<libc::proc_bsdinfo>() || info.pbi_status == libc::SZOMB {
+        return None;
+    }
+    Some(format!("{}:{}", info.pbi_start_tvsec, info.pbi_start_tvusec))
+}
+
+#[cfg(target_os = "linux")]
+fn read_start_time(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Field (2), the executable's name, sits in parentheses and may hold
+    // spaces and parentheses of its own, so every field after it is
+    // counted from the last ')'.
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let state = fields.next()?;
+    // A process that has exited but not been waited for keeps its entry.
+    if matches!(state, "Z" | "X" | "x") {
+        return None;
+    }
+    // (3) state is the first field after the name, so (22) starttime is
+    // the twentieth.
+    fields.nth(19).map(str::to_owned)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod platform {
     pub fn started(pid: u32) -> Option<String> {
         let _ = pid;
@@ -147,7 +172,7 @@ mod platform {
     }
 }
 
-#[cfg(all(test, any(windows, target_os = "linux")))]
+#[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
     use std::process::Command;
@@ -180,7 +205,7 @@ mod tests {
             .unwrap()
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn a_sleeping_child() -> std::process::Child {
         Command::new("sleep").arg("30").spawn().unwrap()
     }
@@ -235,10 +260,25 @@ mod tests {
 
         assert_eq!(stop(child.id(), &recorded), Stopped::AlreadyGone);
     }
+
+    /// A process that has exited but not been waited for still has its
+    /// pid. It is not the recorded Host any more, so it reads as gone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_that_has_exited_but_is_not_reaped_reads_as_gone() {
+        let mut child = a_sleeping_child();
+        assert!(started(child.id()).is_some(), "the child is running");
+        child.kill().unwrap();
+        // Not `wait`ed: the pid stays held, as a zombie, until the end.
+        let dead = gone_by(child.id(), Duration::from_secs(5));
+        let _ = child.wait();
+
+        assert!(dead, "a killed but unreaped process reads as gone");
+    }
 }
 
 /// Where `start` and `stop` are not built, they must say so and do nothing.
-#[cfg(all(test, not(any(windows, target_os = "linux"))))]
+#[cfg(all(test, not(any(windows, target_os = "linux", target_os = "macos"))))]
 mod not_built {
     #[test]
     fn nothing_reads_as_started_so_nothing_is_stopped() {

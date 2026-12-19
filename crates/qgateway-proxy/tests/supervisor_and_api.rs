@@ -723,3 +723,130 @@ async fn reconcile_mihomo_handles_missing_binary_start_restart_and_stop() {
 
     supervisor.stop_all().await.unwrap();
 }
+
+/// Whether a process with this pid still exists, from the operating system.
+#[cfg(windows)]
+fn process_exists(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    // SAFETY: `process` is checked for null before use and closed afterwards.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let mut code: u32 = 0;
+        let state = GetExitCodeProcess(process, &mut code);
+        CloseHandle(process);
+        // `STILL_ACTIVE` (259) is the code a running process answers with.
+        state != 0 && code == 259
+    }
+}
+
+/// Environment variable that turns this test binary into the crashing Host.
+const JOB_HELPER_PID_FILE: &str = "QGATEWAY_PROXY_JOB_HELPER";
+
+/// A supervised child dies with its Host on Windows, even when the Host dies
+/// without running its shutdown: the system closes the Job Object's last
+/// handle and `KILL_ON_JOB_CLOSE` ends the child.
+///
+/// The helper is this test binary run again with `QGATEWAY_PROXY_JOB_HELPER`
+/// naming a pid file: it starts a supervised child, writes the pid, and
+/// exits at once, so no `Drop` ever runs.
+#[test]
+fn supervised_child_dies_when_its_host_dies() {
+    #[cfg(not(windows))]
+    {
+        eprintln!("skipped: Job Objects are Windows only; on Unix the process group covers this");
+        return;
+    }
+
+    #[cfg(windows)]
+    {
+        if let Ok(pid_path) = std::env::var(JOB_HELPER_PID_FILE) {
+            helper_host_that_crashes(std::path::Path::new(&pid_path));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_path = dir.path().join("child.pid");
+
+        let mut host = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "supervised_child_dies_when_its_host_dies", "--nocapture"])
+            .env(JOB_HELPER_PID_FILE, &pid_path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let child_pid = loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_path)
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                break pid;
+            }
+            assert!(
+                host.try_wait().unwrap().is_none(),
+                "helper Host exited before starting a supervised child"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+
+        // The helper exits by itself right after writing the pid.
+        let status = host.wait().unwrap();
+        assert!(status.success(), "helper Host must exit cleanly: {status}");
+
+        // Windows closes the Job handle as the helper tears down, which
+        // ends the child. Give it a moment, then require it gone.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while process_exists(child_pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            !process_exists(child_pid),
+            "supervised child (pid {child_pid}) must die with its Host"
+        );
+    }
+}
+
+/// The body the helper process runs: a Host that starts one supervised child
+/// and then dies without dropping anything.
+#[cfg(windows)]
+fn helper_host_that_crashes(pid_path: &std::path::Path) -> ! {
+    use std::io::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = laravel::Application::configure()
+        .for_testing(dir.path())
+        .with_envs([
+            ("APP_ENV", "testing"),
+            ("CACHE_STORE", "memory"),
+            ("SESSION_DRIVER", "memory"),
+            ("QUEUE_CONNECTION", "sync"),
+        ])
+        .with_providers(|providers| {
+            providers.add(qgateway_proxy::ProxyServiceProvider);
+        })
+        .create();
+
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        app.scope(async || {
+            let supervisor = Supervisor::new();
+            let started = supervisor.start(long_running_spec("orphan")).expect("child started");
+            let pid = started.pid.expect("child has a pid");
+            let mut file = std::fs::File::create(pid_path).unwrap();
+            writeln!(file, "{pid}").unwrap();
+            file.sync_all().unwrap();
+            // Keep the Supervisor alive past the exit below: only the
+            // Job Object may be what ends this child.
+            std::mem::forget(supervisor);
+
+            // Exit from inside the scope: returning would tear the runtime
+            // down, and the framework kills a child when its task is aborted.
+            std::process::exit(0)
+        })
+        .await;
+    });
+
+    unreachable!("helper exits inside app.scope")
+}

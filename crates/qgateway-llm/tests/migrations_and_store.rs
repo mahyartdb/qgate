@@ -112,7 +112,16 @@ async fn migrations_create_all_four_tables_and_run_idempotently() {
         })
         .await;
 
-    assert_eq!(tables, vec!["llm_endpoints", "llm_keys", "llm_models", "llm_requests"]);
+    assert_eq!(
+        tables,
+        vec![
+            "llm_endpoints",
+            "llm_failovers",
+            "llm_keys",
+            "llm_models",
+            "llm_requests"
+        ]
+    );
 
     // Verify shape CHECK constraint on llm_endpoints rejects unknown shapes.
     let bad = app

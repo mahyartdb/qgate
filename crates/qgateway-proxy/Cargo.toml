@@ -19,5 +19,16 @@ base64 = { workspace = true }
 url = { workspace = true }
 ipnet = { workspace = true }
 
+# A Windows Job Object is what makes a supervised Dependency die with the
+# Host. `CreateJobObjectW` names a `SECURITY_ATTRIBUTES` and the limit
+# struct names an `IO_COUNTERS`, so those two features come with it.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 tempfile = { workspace = true }

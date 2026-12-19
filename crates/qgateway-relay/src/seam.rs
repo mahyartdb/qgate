@@ -54,6 +54,11 @@ impl SecretStore for SealsNothing {
 pub struct DeployOutcome {
     /// Live endpoint URL where the deployed Relay answers.
     pub endpoint_url: String,
+    /// The platform's own id for what was deployed, when it has one: a
+    /// Vercel deployment answers with an id. It names a resource and is
+    /// never a secret. Cloudflare identifies a Worker by name, so it has
+    /// none.
+    pub platform_resource_id: Option<String>,
 }
 
 /// Failure reported by a [`DeployTransport`].
@@ -77,21 +82,24 @@ impl DeployError {
 /// The application binds the real platform transport; offline and
 /// recorded tests bind a fake implementation.
 pub trait DeployTransport: Send + Sync {
-    fn deploy(
-        &self,
+    fn deploy<'a>(
+        &'a self,
         platform: Platform,
-        name: &str,
-        script: &str,
-        relay_secret: &str,
-        platform_credential: &str,
-    ) -> std::result::Result<DeployOutcome, DeployError>;
+        name: &'a str,
+        script: &'a str,
+        relay_secret: &'a str,
+        platform_credential: &'a str,
+    ) -> BoxFuture<'a, std::result::Result<DeployOutcome, DeployError>>;
 
-    fn remove(
-        &self,
+    /// Remove what an earlier `deploy` made. `platform_resource_id` is the
+    /// id that deploy stored, when it stored one.
+    fn remove<'a>(
+        &'a self,
         platform: Platform,
-        name: &str,
-        platform_credential: Option<&str>,
-    ) -> std::result::Result<(), DeployError>;
+        name: &'a str,
+        platform_resource_id: Option<&'a str>,
+        platform_credential: Option<&'a str>,
+    ) -> BoxFuture<'a, std::result::Result<(), DeployError>>;
 }
 
 /// Default transport before the application binds one: refuses deploys
@@ -100,30 +108,35 @@ pub trait DeployTransport: Send + Sync {
 pub struct DeploysNowhere;
 
 impl DeployTransport for DeploysNowhere {
-    fn deploy(
-        &self,
+    fn deploy<'a>(
+        &'a self,
         platform: Platform,
-        _name: &str,
-        _script: &str,
-        _relay_secret: &str,
-        _platform_credential: &str,
-    ) -> std::result::Result<DeployOutcome, DeployError> {
-        Err(DeployError::new(format!(
-            "no deploy transport is bound for {}",
-            platform.as_str()
-        )))
+        _name: &'a str,
+        _script: &'a str,
+        _relay_secret: &'a str,
+        _platform_credential: &'a str,
+    ) -> BoxFuture<'a, std::result::Result<DeployOutcome, DeployError>> {
+        Box::pin(async move {
+            Err(DeployError::new(format!(
+                "no deploy transport is bound for {}",
+                platform.as_str()
+            )))
+        })
     }
 
-    fn remove(
-        &self,
+    fn remove<'a>(
+        &'a self,
         platform: Platform,
-        _name: &str,
-        _platform_credential: Option<&str>,
-    ) -> std::result::Result<(), DeployError> {
-        Err(DeployError::new(format!(
-            "no deploy transport is bound for {}",
-            platform.as_str()
-        )))
+        _name: &'a str,
+        _platform_resource_id: Option<&'a str>,
+        _platform_credential: Option<&'a str>,
+    ) -> BoxFuture<'a, std::result::Result<(), DeployError>> {
+        Box::pin(async move {
+            Err(DeployError::new(format!(
+                "no deploy transport is bound for {}",
+                platform.as_str()
+            )))
+        })
     }
 }
 

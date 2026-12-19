@@ -1,5 +1,5 @@
-//! Database persistence for `llm_endpoints`, `llm_models`, `llm_keys`, and
-//! `llm_requests` (DESIGN.md §10).
+//! Database persistence for `llm_endpoints`, `llm_models`, `llm_keys`,
+//! `llm_requests` and `llm_failovers` (DESIGN.md §10).
 //!
 //! None of these functions or tables ever store prompts, answers, request or
 //! response bodies, or plaintext Credentials / LLM Keys.
@@ -215,6 +215,26 @@ pub async fn find_endpoint_by_name(name: &str) -> laravel::Result<Option<Endpoin
     };
 
     let id: i64 = row.try_get("id")?;
+    hydrate_endpoint(row, id).await
+}
+
+/// Look up an Endpoint by its primary key `id`, including its sealed Credential for upstream dispatch.
+pub async fn find_endpoint_by_id(id: i64) -> laravel::Result<Option<EndpointWithSecret>> {
+    let row = db::query!(
+        "SELECT id, name, base_url, shape, credential_sealed, credential_last4, owner_owned, client_namespace, exit_name, enabled \
+         FROM llm_endpoints WHERE id = {id} LIMIT 1"
+    )
+    .select_one()
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    hydrate_endpoint(row, id).await
+}
+
+async fn hydrate_endpoint(row: laravel::db::Row, id: i64) -> laravel::Result<Option<EndpointWithSecret>> {
     let shape_raw: String = row.try_get("shape")?;
     let shape = Shape::parse(&shape_raw)
         .ok_or_else(|| laravel::Error::msg(format!("unknown shape `{shape_raw}` in llm_endpoints")))?;
@@ -260,12 +280,26 @@ pub async fn find_endpoint_by_name(name: &str) -> laravel::Result<Option<Endpoin
     }))
 }
 
-/// Delete an Endpoint by name (cascading its `llm_models` rows). Returns `true` if deleted.
+/// Delete an Endpoint by name (cascading its `llm_models` rows, and removing
+/// it from every failover list). Returns `true` if deleted.
 pub async fn delete_endpoint(name: &str) -> laravel::Result<bool> {
-    let affected = db::query!("DELETE FROM llm_endpoints WHERE name = {name}")
+    let removed = db::transaction(async |tx| {
+        let affected = db::query!(tx, "DELETE FROM llm_endpoints WHERE name = {name}")
+            .delete()
+            .await?;
+        if affected == 0 {
+            return Ok(false);
+        }
+        db::query!(
+            tx,
+            "DELETE FROM llm_failovers WHERE endpoint_id NOT IN (SELECT id FROM llm_endpoints)"
+        )
         .delete()
         .await?;
-    Ok(affected > 0)
+        Ok(true)
+    })
+    .await?;
+    Ok(removed)
 }
 
 /// Persist a newly generated LLM Key (hash and display prefix only).
@@ -384,10 +418,21 @@ pub async fn set_key_disabled(id: i64, disabled: bool) -> laravel::Result<bool> 
     Ok(affected > 0)
 }
 
-/// Delete an LLM Key by id. Returns `true` if a row was deleted.
+/// Delete an LLM Key by id, and the failover list that belonged to it.
+/// Returns `true` if a row was deleted.
 pub async fn delete_key(id: i64) -> laravel::Result<bool> {
-    let affected = db::query!("DELETE FROM llm_keys WHERE id = {id}").delete().await?;
-    Ok(affected > 0)
+    let removed = db::transaction(async |tx| {
+        let affected = db::query!(tx, "DELETE FROM llm_keys WHERE id = {id}").delete().await?;
+        if affected == 0 {
+            return Ok(false);
+        }
+        db::query!(tx, "DELETE FROM llm_failovers WHERE key_id = {id}")
+            .delete()
+            .await?;
+        Ok(true)
+    })
+    .await?;
+    Ok(removed)
 }
 
 /// Record one `/v1/*` request in `llm_requests`. Never stores prompts, answers,
@@ -443,6 +488,176 @@ pub async fn list_requests(limit: i64) -> laravel::Result<Vec<TrafficRecord>> {
     }
 
     Ok(out)
+}
+
+/// One ordered `(endpoint, model, level)` triple in a failover list
+/// (DESIGN.md §9). A list belongs to one LLM Key, or to everyone when
+/// `key_id` is `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailoverTriple {
+    pub id: i64,
+    pub key_id: Option<i64>,
+    pub position: i64,
+    pub endpoint_id: i64,
+    pub model_id: String,
+    pub level: Option<String>,
+}
+
+/// The parts of a [`FailoverTriple`] a caller supplies; the store sets the rest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewFailoverTriple {
+    pub endpoint_id: i64,
+    pub model_id: String,
+    pub level: Option<String>,
+}
+
+/// Replace the whole failover list for `key_id` (`None` = the global list)
+/// in one transaction. Positions run 1..n in the order given.
+pub async fn set_failovers(
+    key_id: Option<i64>,
+    triples: Vec<NewFailoverTriple>,
+) -> laravel::Result<Vec<FailoverTriple>> {
+    db::transaction(async |tx| {
+        match key_id {
+            Some(id) => {
+                db::query!(tx, "DELETE FROM llm_failovers WHERE key_id = {id}")
+                    .delete()
+                    .await?;
+            }
+            None => {
+                db::query!(tx, "DELETE FROM llm_failovers WHERE key_id IS NULL")
+                    .delete()
+                    .await?;
+            }
+        }
+
+        let mut created = Vec::with_capacity(triples.len());
+        for (index, triple) in triples.into_iter().enumerate() {
+            let position = i64::try_from(index + 1).unwrap_or(i64::MAX);
+            let endpoint_id = triple.endpoint_id;
+            let model_id = triple.model_id;
+            let level = triple.level;
+            let now = laravel::now();
+            let id = db::query!(
+                tx,
+                "INSERT INTO llm_failovers \
+                 (key_id, position, endpoint_id, model_id, level, created_at, updated_at) \
+                 VALUES ({key_id}, {position}, {endpoint_id}, {model_id}, {level}, {now}, {now}) \
+                 RETURNING id"
+            )
+            .insert_returning_id()
+            .await?
+            .ok_or_else(|| laravel::Error::msg("inserting llm_failovers returned no id"))?;
+
+            created.push(FailoverTriple {
+                id,
+                key_id,
+                position,
+                endpoint_id,
+                model_id,
+                level,
+            });
+        }
+        Ok(created)
+    })
+    .await
+}
+
+/// The failover list that applies to `key_id`: its own list when it has one,
+/// else the global list (`key_id IS NULL`). Ordered by position.
+pub async fn failovers_for(key_id: Option<i64>) -> laravel::Result<Vec<FailoverTriple>> {
+    let rows = match key_id {
+        Some(key_id) => {
+            let own = db::query!(
+                "SELECT id, key_id, position, endpoint_id, model_id, level \
+                 FROM llm_failovers WHERE key_id = {key_id} ORDER BY position ASC"
+            )
+            .select()
+            .await?;
+            if own.is_empty() {
+                db::query!(
+                    "SELECT id, key_id, position, endpoint_id, model_id, level \
+                     FROM llm_failovers WHERE key_id IS NULL ORDER BY position ASC"
+                )
+                .select()
+                .await?
+            } else {
+                own
+            }
+        }
+        None => {
+            db::query!(
+                "SELECT id, key_id, position, endpoint_id, model_id, level \
+             FROM llm_failovers WHERE key_id IS NULL ORDER BY position ASC"
+            )
+            .select()
+            .await?
+        }
+    };
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(FailoverTriple {
+            id: row.try_get("id")?,
+            key_id: row.try_get("key_id")?,
+            position: row.try_get("position")?,
+            endpoint_id: row.try_get("endpoint_id")?,
+            model_id: row.try_get("model_id")?,
+            level: row.try_get("level")?,
+        });
+    }
+    Ok(out)
+}
+
+/// Delete the failover list for `key_id` (`None` = the global list). Returns
+/// `true` when rows were removed.
+pub async fn delete_failovers(key_id: Option<i64>) -> laravel::Result<bool> {
+    let affected = match key_id {
+        Some(key_id) => {
+            db::query!("DELETE FROM llm_failovers WHERE key_id = {key_id}")
+                .delete()
+                .await?
+        }
+        None => {
+            db::query!("DELETE FROM llm_failovers WHERE key_id IS NULL")
+                .delete()
+                .await?
+        }
+    };
+    Ok(affected > 0)
+}
+
+/// Every failover row, grouped by list (global first, then by Key id) and in
+/// position order. Each row carries its own `key_id`, so a caller can split
+/// the lists without a second query.
+pub async fn list_failovers() -> laravel::Result<Vec<FailoverTriple>> {
+    let rows = db::query!(
+        "SELECT id, key_id, position, endpoint_id, model_id, level \
+         FROM llm_failovers ORDER BY key_id ASC NULLS FIRST, position ASC"
+    )
+    .select()
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(FailoverTriple {
+            id: row.try_get("id")?,
+            key_id: row.try_get("key_id")?,
+            position: row.try_get("position")?,
+            endpoint_id: row.try_get("endpoint_id")?,
+            model_id: row.try_get("model_id")?,
+            level: row.try_get("level")?,
+        });
+    }
+    Ok(out)
+}
+
+/// Whether an LLM Key with this id exists.
+pub async fn key_exists(id: i64) -> laravel::Result<bool> {
+    let row = db::query!("SELECT id FROM llm_keys WHERE id = {id} LIMIT 1")
+        .select_one()
+        .await?;
+    Ok(row.is_some())
 }
 
 /// Delete traffic rows from `llm_requests` older than `days` days.

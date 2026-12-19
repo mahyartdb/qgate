@@ -3,9 +3,11 @@
 
 pub mod client;
 pub mod convert;
+pub mod failover;
 pub mod keys;
 pub mod naming;
 pub mod provider;
+pub mod responses;
 pub mod seam;
 pub mod sse;
 pub mod store;
@@ -16,6 +18,7 @@ pub use convert::{
     ConversionError, ConvertedRequest, ConvertedResponse, DROPPED_HEADER, Shape, Usage, convert_response,
     prepare_request,
 };
+pub use failover::{FailoverClass, classify};
 pub use keys::{GeneratedKey, KeyAuthError};
 pub use naming::{
     KNOWN_LEVELS, NamingError, RESERVED_WORDS, ResolvedModel, is_known_level, resolve_model_name, sanitize_levels,
@@ -27,4 +30,5 @@ pub use seam::{
     SeamError, SecretStore, StaticExitDialer,
 };
 pub use sse::{PreCommitError, RelayItem, SseParser, SseRelay, StreamOutcome};
+pub use store::FailoverTriple;
 pub use url_policy::{EndpointScope, UrlPolicyError, is_global_ip, validate_endpoint_url, validate_url_syntax};

@@ -1,6 +1,8 @@
-//! Real-binary C2 parity and C4 canary test for the 6 Capability Commands
-//! (`mail:messages`, `mail:extract`, `proxy:import`, `proxy:check`,
-//! `relay:terms`, `relay:deploy`) against a running Host.
+//! Real-binary C2 parity and C4 canary tests for the Capability Commands
+//! against a running Host: `mail:messages`, `mail:extract`, `proxy:import`,
+//! `proxy:check`, `relay:terms`, `relay:deploy` (with the C4 canary), and
+//! the seven list Commands (`identity:generate`, `llm:endpoints`, `llm:keys`,
+//! `llm:requests`, `mail:domains`, `proxy:list`, `relay:list`).
 
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
@@ -427,17 +429,62 @@ impl BrowserSession {
     }
 }
 
-#[test]
-fn capability_commands_parity_and_canary_against_running_host() {
-    let install = Install::new("six-cmds");
+/// Sorted top-level keys of a JSON value, or of every element when the value
+/// is an array (the Interface answers some Requests with a bare array).
+fn sorted_top_level_shape(value: &Value) -> Vec<Vec<String>> {
+    match value {
+        Value::Array(items) if !items.is_empty() => items.iter().map(sorted_top_level_keys).collect(),
+        Value::Array(_) => vec![],
+        other => vec![sorted_top_level_keys(other)],
+    }
+}
 
-    // 1. Initialize install and capture the one-time Setup password.
+/// C2: run one list Command against the running Host and the same Request
+/// over the Interface, then require the same top-level JSON shape. Returns
+/// both answers so a caller can look deeper.
+fn assert_command_matches_interface(
+    install: &Install,
+    session: &mut BrowserSession,
+    command: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> (Value, Value) {
+    let (code, out, err) = install.run(&[command, "--data-dir", "data"]);
+    assert_eq!(code, 0, "`{command}` must exit 0:\nstdout:\n{out}\nstderr:\n{err}");
+    let command_json: Value =
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("`{command}` stdout must be JSON ({e}):\n{out}"));
+
+    let response = match body {
+        Some(payload) => session.post_json(path, payload),
+        None => session.get(path),
+    };
+    assert_eq!(
+        response.status, 200,
+        "Interface {path} must return 200:\n{}",
+        response.body
+    );
+    let interface_json: Value =
+        serde_json::from_str(&response.body).unwrap_or_else(|e| panic!("Interface {path} must answer JSON ({e})"));
+
+    assert_eq!(
+        sorted_top_level_shape(&command_json),
+        sorted_top_level_shape(&interface_json),
+        "C2 parity: `{command}` Command and Interface {path} must return identical top-level JSON keys"
+    );
+    (command_json, interface_json)
+}
+
+/// `init` a fresh install, start the real Host, and unlock the vault with the
+/// one-time Setup password. Returns the password (for canary checks), the
+/// Host pid, and a browser-shaped session that is logged in.
+fn start_and_unlock(name: &str) -> (Install, String, u32, BrowserSession) {
+    let install = Install::new(name);
+
     let (code, out, err) = install.run(&["init", "--data-dir", "data"]);
     assert_eq!(code, 0, "init must exit 0:\nstdout:\n{out}\nstderr:\n{err}");
     let setup_password = password_shown(&out);
     assert!(!setup_password.is_empty(), "init must print Setup password:\n{out}");
 
-    // 2. Start the real Host binary and verify readiness via GET /__qgateway.
     install.select_start_port();
     let (code, out, err) = install.run(&["start", "--data-dir", "data"]);
     assert_eq!(code, 0, "start must exit 0:\nstdout:\n{out}\nstderr:\n{err}");
@@ -445,9 +492,8 @@ fn capability_commands_parity_and_canary_against_running_host() {
     install.host_pid.set(Some(host_pid));
     install.wait_until_ready();
 
-    // 3. Browser-shaped login dance to unlock the Host vault (DESIGN.md §7).
+    // Browser-shaped login dance to unlock the Host vault (DESIGN.md §7).
     let mut session = BrowserSession::new(install.port());
-
     let login_page = session.get("/login");
     assert_eq!(
         login_page.status, 200,
@@ -473,6 +519,13 @@ fn capability_commands_parity_and_canary_against_running_host() {
         location == "/" || !location.ends_with("/login"),
         "POST /login must not bounce back to /login: location={location:?}"
     );
+
+    (install, setup_password, host_pid, session)
+}
+
+#[test]
+fn capability_commands_parity_and_canary_against_running_host() {
+    let (install, setup_password, host_pid, mut session) = start_and_unlock("six-cmds");
 
     // 4a. `mail:extract`
     let (code, out, err) = install.run(&[
@@ -739,4 +792,130 @@ fn capability_commands_parity_and_canary_against_running_host() {
         "temp install directory must be cleaned up: {}",
         root_path.display()
     );
+}
+
+/// C2 for the seven Commands only proven with the Host down before: each runs
+/// against a live Host, exits 0, prints valid JSON, and answers the same
+/// top-level shape as its Request over the Interface.
+///
+/// One LLM Key, one traffic row, one Proxy and one Domain are created first
+/// so the shape comparison is between populated answers. `llm:endpoints` is
+/// compared with one Owner Endpoint on record, which a Command must not see.
+#[test]
+fn list_commands_match_the_interface_against_a_running_host() {
+    let (install, _setup_password, _host_pid, mut session) = start_and_unlock("seven-cmds");
+
+    // An Owner Endpoint on a loopback port nothing listens on: the `/v1`
+    // call below is refused by the connection, which is the traffic row.
+    let endpoint = session.post_json(
+        "/api/llm/endpoints",
+        &json!({
+            "name": "parity-ep",
+            "base_url": "http://127.0.0.1:9",
+            "shape": "openai",
+            "owner_owned": true,
+            "models": [{ "model_id": "gpt-4o" }],
+        }),
+    );
+    assert_eq!(endpoint.status, 201, "create Endpoint:\n{}", endpoint.body);
+
+    let key = session.post_json("/api/llm/keys", &json!({ "name": "parity-key" }));
+    assert_eq!(key.status, 201, "create LLM Key:\n{}", key.body);
+    let llm_key = key.body.parse::<Value>().unwrap()["key"].as_str().unwrap().to_owned();
+    assert!(
+        llm_key.starts_with("qgk_"),
+        "LLM Key plaintext is shown once: {}",
+        key.body
+    );
+
+    // A Program call with that Key to the dead Endpoint: the connection is
+    // refused, the Host records a 502 traffic row, and no upstream is needed.
+    let refused = send_loopback_http(
+        install.port(),
+        "POST",
+        "/v1/chat/completions",
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", &format!("Bearer {llm_key}")),
+        ],
+        Some(r#"{"model":"parity-ep/gpt-4o","messages":[{"role":"user","content":"hi"}]}"#),
+    );
+    assert!(
+        refused.status == 502,
+        "calling a dead Endpoint must record a 502 traffic row, got {}:\n{}",
+        refused.status,
+        refused.body
+    );
+
+    let proxy = session.post_json(
+        "/api/proxy/import",
+        &json!({ "name": "parity-list", "kind": "proxy_url", "url": "socks5h://127.0.0.1:9050" }),
+    );
+    assert_eq!(proxy.status, 200, "import Proxy:\n{}", proxy.body);
+
+    let domain = session.post_json("/api/mail/domains", &json!({ "domain": "example.test" }));
+    assert_eq!(domain.status, 201, "onboard Domain:\n{}", domain.body);
+
+    // `identity:generate` writes nothing, so Command and Interface each
+    // generate their own identity: same keys, never the same values.
+    let (identity_cmd, identity_api) = assert_command_matches_interface(
+        &install,
+        &mut session,
+        "identity:generate",
+        "/api/identity/generate",
+        Some(&json!({})),
+    );
+    assert_ne!(identity_cmd, identity_api, "two generations are two identities");
+
+    // `llm:endpoints` hides Owner Endpoints from a caller with no Owner
+    // Session, and a Command never carries one. Same shape, fewer rows.
+    let (endpoints_cmd, endpoints_api) =
+        assert_command_matches_interface(&install, &mut session, "llm:endpoints", "/api/llm/endpoints", None);
+    assert_eq!(
+        endpoints_api["data"].as_array().map(Vec::len),
+        Some(1),
+        "Interface lists the Owner Endpoint"
+    );
+    assert_eq!(
+        endpoints_cmd["data"],
+        json!([]),
+        "llm:endpoints must not show an Owner Endpoint to a caller without an Owner Session"
+    );
+
+    // Each list reads one table in one order, so the Command must answer
+    // the same rows as the Interface, not merely the same shape.
+    let lists = [
+        ("llm:keys", "/api/llm/keys", "/data", "name", "parity-key"),
+        ("llm:requests", "/api/llm/requests", "/data", "endpoint", "parity-ep"),
+        ("mail:domains", "/api/mail/domains", "", "domain", "example.test"),
+        ("proxy:list", "/api/proxy", "/proxies", "name", "parity-list"),
+    ];
+    for (command, path, envelope, field, value) in lists {
+        let (command_json, interface_json) =
+            assert_command_matches_interface(&install, &mut session, command, path, None);
+        assert_eq!(
+            command_json, interface_json,
+            "`{command}` must answer the same rows as {path}"
+        );
+        assert!(
+            !command_json.to_string().contains(&llm_key),
+            "`{command}` must never return the LLM Key plaintext:\n{command_json}"
+        );
+        let rows = command_json
+            .pointer(envelope)
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("`{command}` must answer rows at `{envelope}`:\n{command_json}"));
+        assert!(
+            rows.iter().any(|row| row[field] == value),
+            "`{command}` must list `{field}` = `{value}`:\n{command_json}"
+        );
+    }
+
+    let (relays_cmd, _) = assert_command_matches_interface(&install, &mut session, "relay:list", "/api/relay", None);
+    assert!(
+        relays_cmd["relays"].is_array(),
+        "relay:list must answer a `relays` array:\n{relays_cmd}"
+    );
+
+    install.stop_and_wait("data");
 }

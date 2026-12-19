@@ -39,7 +39,7 @@ async fn status_reports_a_host_that_is_answering(app: Application) {
     assert!(dir.join(app::host::PID_FILE).exists(), "a live Host's pid file is kept");
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[laravel::test]
 async fn start_says_so_when_the_port_is_held_by_another_program(app: Application) {
     // A program that is not Qgateway holds the port `start` is given.
@@ -66,7 +66,7 @@ async fn start_says_so_when_the_port_is_held_by_another_program(app: Application
 /// `start` runs the Host from the qgateway program's own folder. With no
 /// `.env` there the Host would come up with no key and no database, still
 /// answer the probe, and be called running.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[laravel::test]
 async fn start_refuses_when_the_program_has_no_env_beside_it(app: Application) {
     // The test binary has no `.env` beside it.
@@ -94,7 +94,7 @@ async fn start_refuses_when_the_program_has_no_env_beside_it(app: Application) {
 /// `--data-dir` names the Data folder. `start` creates it if it is not
 /// there yet: nothing else does, and a folder that cannot hold a log
 /// cannot hold a pid file either.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[laravel::test]
 async fn start_creates_the_data_folder_it_is_given(app: Application) {
     let dir = folder_beside_the_program("start-new-folder").join("nested");
@@ -117,7 +117,7 @@ async fn start_creates_the_data_folder_it_is_given(app: Application) {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "and holds nothing");
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 #[laravel::test]
 async fn start_says_it_is_not_built_for_this_system(app: Application) {
     let dir = folder_beside_the_program("start-not-built");

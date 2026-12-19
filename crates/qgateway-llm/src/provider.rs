@@ -16,12 +16,15 @@ use serde_json::{Value, json};
 
 use crate::client::{ClientError, ClientPool, collect_bytes};
 use crate::convert::{ConversionError, DROPPED_HEADER, Shape, convert_response, prepare_request};
+use crate::failover::{self, FailoverClass};
 use crate::keys::{KeyAuthError, check_key_status, extract_key_from_headers, generate_key, is_model_allowed};
 use crate::naming::{NamingError, seed_levels, split_endpoint_and_model, validate_endpoint_name};
+use crate::responses;
 use crate::seam::{DirectExitDialer, ExitDialer, LockedSecretStore, SealedSecret, SeamError, SecretStore};
 use crate::sse::{PreCommitError, RelayItem, SseRelay, StreamOutcome};
 use crate::store::{
-    self, EndpointRecord, LlmKeyRecord, ModelRecord, NewEndpoint, NewLlmKey, NewModel, StoredKeyAuth, TrafficRecord,
+    self, EndpointRecord, EndpointWithSecret, FailoverTriple, LlmKeyRecord, ModelRecord, NewEndpoint,
+    NewFailoverTriple, NewLlmKey, NewModel, StoredKeyAuth, TrafficRecord,
 };
 use crate::url_policy::{EndpointScope, UrlPolicyError, validate_endpoint_url};
 
@@ -33,7 +36,7 @@ const MAX_ERROR_BODY_BYTES: usize = 1024 * 1024;
 /// The LLM Capability's service provider.
 ///
 /// Registers:
-/// - Package migrations (`llm_endpoints`, `llm_models`, `llm_keys`, `llm_requests`)
+/// - Package migrations (`llm_endpoints`, `llm_models`, `llm_keys`, `llm_requests`, `llm_failovers`)
 /// - Safe default trait seams (`LockedSecretStore`, `DirectExitDialer`) and `ClientPool`
 /// - Management Interface routes under `/api/llm/*` (with `EncryptCookies` + `StartSession`)
 /// - Stateless LLM address routes under `/v1/*` (no session, no CSRF, LLM Key required)
@@ -61,6 +64,10 @@ impl ServiceProvider for LlmServiceProvider {
                 route.delete("/llm/keys/{id}", handlers::delete_key);
 
                 route.get("/llm/requests", handlers::list_requests);
+
+                route.get("/llm/failovers", handlers::list_failovers);
+                route.put("/llm/failovers", handlers::set_failovers);
+                route.delete("/llm/failovers", handlers::delete_failovers);
             });
         });
 
@@ -68,6 +75,7 @@ impl ServiceProvider for LlmServiceProvider {
             route.get("/v1/models", handlers::v1_models);
             route.post("/v1/chat/completions", handlers::v1_chat_completions);
             route.post("/v1/messages", handlers::v1_messages);
+            route.post("/v1/responses", handlers::v1_responses);
         });
     }
 }
@@ -106,6 +114,24 @@ struct CreateKeyPayload {
     name: String,
     allowed_models: Option<Vec<String>>,
     expires_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetFailoversPayload {
+    key_id: Option<i64>,
+    triples: Vec<FailoverTriplePayload>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FailoverTriplePayload {
+    endpoint_id: i64,
+    model_id: String,
+    level: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeleteFailoversPayload {
+    key_id: Option<i64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -264,15 +290,26 @@ async fn resolve_target_model(
         ));
     };
 
+    resolve_for_endpoint(found, &parsed.model_part, key, secret_store).await
+}
+
+/// Resolve one Endpoint row and a Model name into a routing target, checking
+/// the Endpoint is enabled, the Model is registered, and the Key may call it.
+async fn resolve_for_endpoint(
+    found: EndpointWithSecret,
+    model_part: &str,
+    key: &StoredKeyAuth,
+    secret_store: &dyn SecretStore,
+) -> Result<ResolvedRoute, Response> {
     if !found.record.enabled {
         return Err(json_error(
             StatusCode::NOT_FOUND,
             "not_found_error",
-            format!("Endpoint `{}` is disabled", parsed.endpoint_name),
+            format!("Endpoint `{}` is disabled", found.record.name),
         ));
     }
 
-    let resolved = resolve_endpoint_model(&found.record, &parsed.model_part)?;
+    let resolved = resolve_endpoint_model(&found.record, model_part)?;
 
     // Allowlist is checked against the Model WITHOUT its Level (DESIGN.md §9).
     let bare = resolved_bare_model(&found.record.name, &resolved.upstream_model);
@@ -395,8 +432,31 @@ fn build_upstream_headers(
     headers
 }
 
+/// The `outcome` word for a finished stream: `ok` becomes `failed-over` on
+/// a fallback; every other word (`partial`, `cancelled`) is kept as is.
+fn stream_outcome(outcome: &'static str, ok_outcome: &'static str) -> &'static str {
+    if outcome == failover::outcome::OK {
+        ok_outcome
+    } else {
+        outcome
+    }
+}
+
+/// How one attempt on a target ended (DESIGN.md §9).
+enum AttemptEnd {
+    /// The request is over: this Response is answered to the client.
+    Done(Response),
+    /// The attempt failed before commit and the failure has been recorded.
+    /// The Response is what the client sees if no target is left to try.
+    Failed { class: FailoverClass, response: Response },
+}
+
+/// Serve one `/v1` model call whose body is `raw_bytes`. The Responses shape
+/// hands in a body already translated to OpenAI chat, so the whole routing,
+/// failover and relay path below is the one the other two shapes use.
 async fn handle_model_call(
-    request: Request,
+    request: &Request,
+    raw_bytes: &[u8],
     client_shape: Shape,
     pool: Inject<ClientPool>,
     secret_store: Inject<dyn SecretStore>,
@@ -404,21 +464,12 @@ async fn handle_model_call(
 ) -> Response {
     let started = Instant::now();
 
-    let key = match authenticate_v1_request(&request).await {
+    let key = match authenticate_v1_request(request).await {
         Ok(key) => key,
         Err(resp) => return resp,
     };
 
-    let Some(raw_bytes) = request.content() else {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_request_error",
-            "request body must be JSON",
-        );
-    };
-    let raw_bytes = raw_bytes.clone();
-
-    let parsed_json: Value = match serde_json::from_slice(&raw_bytes) {
+    let parsed_json: Value = match serde_json::from_slice(raw_bytes) {
         Ok(v) => v,
         Err(error) => {
             return json_error(
@@ -445,23 +496,94 @@ async fn handle_model_call(
         Err(resp) => return resp,
     };
 
+    // The primary target first, then the Key's failover list in order
+    // (DESIGN.md §9). The loop is bounded by the list's own length. A
+    // triple that no longer resolves is skipped: the request keeps its
+    // primary and the rest of the list.
+    let mut targets = vec![target];
+    if let Ok(triples) = store::failovers_for(key.id.into()).await {
+        for triple in triples {
+            let Ok(Some(found)) = store::find_endpoint_by_id(triple.endpoint_id).await else {
+                continue;
+            };
+            let model_part = match &triple.level {
+                Some(level) => format!("{}:{level}", triple.model_id),
+                None => triple.model_id.clone(),
+            };
+            if let Ok(target) = resolve_for_endpoint(found, &model_part, &key, &*secret_store).await {
+                targets.push(target);
+            }
+        }
+    }
+
+    let key_prefix = key.prefix.clone();
+
+    for (index, target) in targets.iter().enumerate() {
+        let is_last = index + 1 == targets.len();
+        match attempt(
+            target,
+            &requested_model,
+            &key_prefix,
+            client_shape,
+            raw_bytes,
+            anthropic_version.as_deref(),
+            started,
+            &pool,
+            &*exit_dialer,
+            stream,
+            index > 0,
+        )
+        .await
+        {
+            AttemptEnd::Done(response) => return response,
+            AttemptEnd::Failed { class, response } => {
+                // A Permanent failure stops here; a Retryable one goes on
+                // only while another target is left. Either way the client
+                // sees this attempt's own failure.
+                if class == FailoverClass::Permanent || is_last {
+                    return response;
+                }
+            }
+        }
+    }
+
+    unreachable!("the loop returns on its last target")
+}
+
+/// One attempt on one target. Every failure it returns has already been
+/// recorded in `llm_requests`. `failed_before` says an earlier attempt of
+/// this request failed, so a success here is recorded `failed-over`.
+#[allow(clippy::too_many_arguments)]
+async fn attempt(
+    target: &ResolvedRoute,
+    requested_model: &str,
+    key_prefix: &str,
+    client_shape: Shape,
+    raw_bytes: &[u8],
+    anthropic_version: Option<&str>,
+    started: Instant,
+    pool: &ClientPool,
+    exit_dialer: &dyn ExitDialer,
+    stream: bool,
+    failed_before: bool,
+) -> AttemptEnd {
     // Re-validate Program Endpoints against C9 URL policy immediately before dialing
     // to close DNS-rebinding TOCTOU between registration and dispatch.
     if !target.endpoint.owner_owned
         && let Err(error) = validate_endpoint_url(&target.endpoint.base_url, EndpointScope::Program).await
     {
-        return url_policy_error_response(error);
+        return AttemptEnd::Done(url_policy_error_response(error));
     }
 
     let converted = match prepare_request(
         client_shape,
         target.endpoint.shape,
-        &raw_bytes,
+        raw_bytes,
         &target.upstream_model,
         target.level.as_deref(),
     ) {
         Ok(converted) => converted,
-        Err(error) => return conversion_error_response(error),
+        Err(error) => return AttemptEnd::Done(conversion_error_response(error)),
     };
 
     let suffix = match target.endpoint.shape {
@@ -472,21 +594,20 @@ async fn handle_model_call(
     let upstream_headers = build_upstream_headers(
         target.endpoint.shape,
         target.credential_plaintext.as_deref(),
-        anthropic_version.as_deref(),
+        anthropic_version,
     );
 
     let endpoint_id = target.endpoint.id;
     let endpoint_name = target.endpoint.name.clone();
     let endpoint_shape = target.endpoint.shape;
     let exit_name = target.endpoint.exit_name.clone();
-    let key_prefix = key.prefix.clone();
 
     if stream {
         let streamed = match pool
             .send_stream(
                 endpoint_id,
                 exit_name.as_deref(),
-                &*exit_dialer,
+                exit_dialer,
                 &upstream_url,
                 &upstream_headers,
                 converted.body,
@@ -496,17 +617,20 @@ async fn handle_model_call(
             Ok(resp) => resp,
             Err(error) => {
                 let _ = store::record_request(
-                    &key_prefix,
-                    &requested_model,
+                    key_prefix,
+                    requested_model,
                     &endpoint_name,
                     502,
-                    "error",
+                    failover::outcome::ERROR,
                     None,
                     None,
                     i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
                 )
                 .await;
-                return client_error_response(error);
+                return AttemptEnd::Failed {
+                    class: failover::classify(None, true),
+                    response: client_error_response(error),
+                };
             }
         };
 
@@ -519,11 +643,11 @@ async fn handle_model_call(
                 .unwrap_or_default();
             let status_u16 = status.as_u16();
             let _ = store::record_request(
-                &key_prefix,
-                &requested_model,
+                key_prefix,
+                requested_model,
                 &endpoint_name,
                 i32::from(status_u16),
-                "error",
+                failover::outcome::ERROR,
                 None,
                 None,
                 i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
@@ -536,12 +660,25 @@ async fn handle_model_call(
             {
                 resp.headers_mut().insert(laravel::http::header::CONTENT_TYPE, val);
             }
-            return resp;
+            return AttemptEnd::Failed {
+                class: failover::classify(Some(status_u16), false),
+                response: resp,
+            };
         }
 
         let client_requested_usage = converted.client_requested_usage;
         let dropped_for_stream = converted.dropped.clone();
         let dropped_for_header = converted.dropped;
+        // A clean stream on a fallback is `failed-over`, never `ok`; a
+        // `partial` stays `partial`, because part of the answer was lost.
+        let ok_outcome = if failed_before {
+            failover::outcome::FAILED_OVER
+        } else {
+            failover::outcome::OK
+        };
+        // The channel below must own what it captures.
+        let key_prefix = key_prefix.to_owned();
+        let requested_model = requested_model.to_owned();
         let mut chunks = streamed.chunks();
         let mut relay = SseRelay::new(
             endpoint_shape,
@@ -650,7 +787,7 @@ async fn handle_model_call(
                     &requested_model,
                     &endpoint_name,
                     i32::from(outcome.status_code),
-                    outcome.outcome,
+                    stream_outcome(outcome.outcome, ok_outcome),
                     i64::try_from(outcome.usage.input_tokens).ok(),
                     i64::try_from(outcome.usage.output_tokens).ok(),
                     i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
@@ -675,7 +812,7 @@ async fn handle_model_call(
                                 &requested_model,
                                 &endpoint_name,
                                 i32::from(outcome.status_code),
-                                outcome.outcome,
+                                stream_outcome(outcome.outcome, ok_outcome),
                                 i64::try_from(outcome.usage.input_tokens).ok(),
                                 i64::try_from(outcome.usage.output_tokens).ok(),
                                 i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
@@ -709,7 +846,7 @@ async fn handle_model_call(
                         }
                         if relay.is_finished() {
                             let usage = relay.usage();
-                            break (200_u16, "ok", usage);
+                            break (200_u16, ok_outcome, usage);
                         }
                     }
                     Some(Err(error)) => {
@@ -734,7 +871,7 @@ async fn handle_model_call(
                                 &requested_model,
                                 &endpoint_name,
                                 i32::from(status),
-                                outcome,
+                                stream_outcome(outcome, ok_outcome),
                                 i64::try_from(usage.input_tokens).ok(),
                                 i64::try_from(usage.output_tokens).ok(),
                                 i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
@@ -790,7 +927,7 @@ async fn handle_model_call(
                 &requested_model,
                 &endpoint_name,
                 i32::from(final_outcome.0),
-                final_outcome.1,
+                stream_outcome(final_outcome.1, ok_outcome),
                 i64::try_from(final_outcome.2.input_tokens).ok(),
                 i64::try_from(final_outcome.2.output_tokens).ok(),
                 i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
@@ -805,7 +942,7 @@ async fn handle_model_call(
             laravel::http::header::CACHE_CONTROL,
             laravel::http::HeaderValue::from_static("no-cache"),
         );
-        return response;
+        return AttemptEnd::Done(response);
     }
 
     // Non-streaming path
@@ -813,7 +950,7 @@ async fn handle_model_call(
         .send_json(
             endpoint_id,
             exit_name.as_deref(),
-            &*exit_dialer,
+            exit_dialer,
             &upstream_url,
             &upstream_headers,
             converted.body,
@@ -823,17 +960,20 @@ async fn handle_model_call(
         Ok(resp) => resp,
         Err(error) => {
             let _ = store::record_request(
-                &key_prefix,
-                &requested_model,
+                key_prefix,
+                requested_model,
                 &endpoint_name,
                 502,
-                "error",
+                failover::outcome::ERROR,
                 None,
                 None,
                 i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
             )
             .await;
-            return client_error_response(error);
+            return AttemptEnd::Failed {
+                class: failover::classify(None, true),
+                response: client_error_response(error),
+            };
         }
     };
 
@@ -842,11 +982,11 @@ async fn handle_model_call(
         let body = upstream_resp.bytes().clone();
         let upstream_ct = upstream_resp.header("content-type").map(str::to_owned);
         let _ = store::record_request(
-            &key_prefix,
-            &requested_model,
+            key_prefix,
+            requested_model,
             &endpoint_name,
             i32::from(status.as_u16()),
-            "error",
+            failover::outcome::ERROR,
             None,
             None,
             i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
@@ -859,24 +999,31 @@ async fn handle_model_call(
         {
             resp.headers_mut().insert(laravel::http::header::CONTENT_TYPE, val);
         }
-        return resp;
+        return AttemptEnd::Failed {
+            class: failover::classify(Some(status.as_u16()), false),
+            response: resp,
+        };
     }
 
-    let converted_resp = match convert_response(endpoint_shape, client_shape, upstream_resp.bytes(), &requested_model) {
+    let converted_resp = match convert_response(endpoint_shape, client_shape, upstream_resp.bytes(), requested_model) {
         Ok(resp) => resp,
         Err(error) => {
             let _ = store::record_request(
-                &key_prefix,
-                &requested_model,
+                key_prefix,
+                requested_model,
                 &endpoint_name,
                 502,
-                "error",
+                failover::outcome::ERROR,
                 None,
                 None,
                 i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
             )
             .await;
-            return json_error(StatusCode::BAD_GATEWAY, "upstream_conversion_error", error.to_string());
+            return AttemptEnd::Done(json_error(
+                StatusCode::BAD_GATEWAY,
+                "upstream_conversion_error",
+                error.to_string(),
+            ));
         }
     };
 
@@ -884,11 +1031,15 @@ async fn handle_model_call(
     all_dropped.extend(converted_resp.dropped);
 
     let _ = store::record_request(
-        &key_prefix,
-        &requested_model,
+        key_prefix,
+        requested_model,
         &endpoint_name,
         200,
-        "ok",
+        if failed_before {
+            failover::outcome::FAILED_OVER
+        } else {
+            failover::outcome::OK
+        },
         i64::try_from(converted_resp.usage.input_tokens).ok(),
         i64::try_from(converted_resp.usage.output_tokens).ok(),
         i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
@@ -900,7 +1051,7 @@ async fn handle_model_call(
         laravel::http::header::CONTENT_TYPE,
         laravel::http::HeaderValue::from_static("application/json"),
     );
-    attach_dropped_header(response, &all_dropped)
+    AttemptEnd::Done(attach_dropped_header(response, &all_dropped))
 }
 
 async fn record_pre_commit_error(
@@ -909,13 +1060,13 @@ async fn record_pre_commit_error(
     endpoint_name: &str,
     err: PreCommitError,
     started: Instant,
-) -> Response {
+) -> AttemptEnd {
     let _ = store::record_request(
         key_prefix,
         requested_model,
         endpoint_name,
         i32::from(err.status_code),
-        "error",
+        failover::outcome::ERROR,
         i64::try_from(err.usage.input_tokens).ok(),
         i64::try_from(err.usage.output_tokens).ok(),
         i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
@@ -928,7 +1079,10 @@ async fn record_pre_commit_error(
         laravel::http::header::CONTENT_TYPE,
         laravel::http::HeaderValue::from_static("application/json"),
     );
-    resp
+    AttemptEnd::Failed {
+        class: failover::classify(Some(err.status_code), false),
+        response: resp,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -976,11 +1130,12 @@ mod handlers {
     }
 
     /// The error a handler answers when the caller is not the unlocked Owner.
+    /// `action` is the whole phrase after "may", object included.
     fn owner_only(action: &str) -> Response {
         json_error(
             StatusCode::FORBIDDEN,
             "permission_error",
-            format!("only the unlocked Owner may {action} an Owner Endpoint"),
+            format!("only the unlocked Owner may {action}"),
         )
     }
 
@@ -1017,7 +1172,7 @@ mod handlers {
 
         let is_owner = is_unlocked_owner(&*secret_store, &request).await;
         if payload.owner_owned == Some(true) && !is_owner {
-            return Ok(owner_only("create"));
+            return Ok(owner_only("create an Owner Endpoint"));
         }
         let owner_owned = payload.owner_owned.unwrap_or(is_owner);
         let client_namespace = payload.client_namespace;
@@ -1150,7 +1305,7 @@ mod handlers {
         };
 
         if existing.record.owner_owned && !is_unlocked_owner(&*secret_store, &request).await {
-            return Ok(owner_only("delete"));
+            return Ok(owner_only("delete an Owner Endpoint"));
         }
 
         let deleted = store::delete_endpoint(&name).await?;
@@ -1275,6 +1430,134 @@ mod handlers {
         Ok(Json(json!({ "data": rows })).into_response())
     }
 
+    pub async fn list_failovers(secret_store: Inject<dyn SecretStore>, request: Request) -> laravel::Result<Response> {
+        if !is_unlocked_owner(&*secret_store, &request).await {
+            return Ok(owner_only("read a failover list"));
+        }
+        let rows: Vec<FailoverTriple> = store::list_failovers().await?;
+        Ok(Json(json!({ "data": rows })).into_response())
+    }
+
+    /// Replace one failover list (the global one when `key_id` is null).
+    /// Every triple must name an Endpoint and a Model that exist, and a
+    /// Level the Model declares, or it is refused before anything is stored.
+    pub async fn set_failovers(secret_store: Inject<dyn SecretStore>, request: Request) -> laravel::Result<Response> {
+        if !is_unlocked_owner(&*secret_store, &request).await {
+            return Ok(owner_only("replace a failover list"));
+        }
+
+        let Some(bytes) = request.content() else {
+            return Ok(json_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "request body must be JSON",
+            ));
+        };
+        let payload: SetFailoversPayload = match serde_json::from_slice(bytes) {
+            Ok(payload) => payload,
+            Err(error) => {
+                return Ok(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    format!("invalid JSON payload: {error}"),
+                ));
+            }
+        };
+
+        if let Some(key_id) = payload.key_id
+            && !store::key_exists(key_id).await?
+        {
+            return Ok(json_error(
+                StatusCode::NOT_FOUND,
+                "not_found_error",
+                format!("LLM Key `{key_id}` does not exist"),
+            ));
+        }
+
+        let endpoints = store::list_endpoints().await?;
+        let mut triples = Vec::with_capacity(payload.triples.len());
+        for (index, triple) in payload.triples.into_iter().enumerate() {
+            let place = format!("triples[{index}]");
+            let Some(endpoint) = endpoints.iter().find(|ep| ep.id == triple.endpoint_id) else {
+                return Ok(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    format!("{place}.endpoint_id: Endpoint `{}` does not exist", triple.endpoint_id),
+                ));
+            };
+            let Some(model) = endpoint.models.iter().find(|m| m.model_id == triple.model_id) else {
+                return Ok(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    format!(
+                        "{place}.model_id: Model `{}/{}` is not registered",
+                        endpoint.name, triple.model_id
+                    ),
+                ));
+            };
+            if let Some(level) = triple.level.as_deref()
+                && !model.levels.iter().any(|declared| declared == level)
+            {
+                return Ok(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    format!(
+                        "{place}.level: Model `{}/{}` does not declare level `{level}`",
+                        endpoint.name, triple.model_id
+                    ),
+                ));
+            }
+            triples.push(NewFailoverTriple {
+                endpoint_id: triple.endpoint_id,
+                model_id: triple.model_id,
+                level: triple.level.filter(|level| !level.is_empty()),
+            });
+        }
+
+        let saved = store::set_failovers(payload.key_id, triples).await?;
+        Ok(Json(json!({ "data": saved })).into_response())
+    }
+
+    /// Remove one failover list: the one named by `?key_id=` or by a JSON
+    /// body `{ "key_id": ... }`, else the global list.
+    pub async fn delete_failovers(
+        secret_store: Inject<dyn SecretStore>,
+        request: Request,
+    ) -> laravel::Result<Response> {
+        if !is_unlocked_owner(&*secret_store, &request).await {
+            return Ok(owner_only("remove a failover list"));
+        }
+
+        let key_id = match query_param(&request, "key_id") {
+            Some(raw) => match raw.parse::<i64>() {
+                Ok(id) => Some(id),
+                Err(_) => {
+                    return Ok(json_error(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request_error",
+                        format!("invalid `key_id` `{raw}`: expected an integer"),
+                    ));
+                }
+            },
+            None => match request.content().filter(|bytes| !bytes.is_empty()) {
+                Some(bytes) => match serde_json::from_slice::<DeleteFailoversPayload>(bytes) {
+                    Ok(payload) => payload.key_id,
+                    Err(error) => {
+                        return Ok(json_error(
+                            StatusCode::BAD_REQUEST,
+                            "invalid_request_error",
+                            format!("invalid JSON payload: {error}"),
+                        ));
+                    }
+                },
+                None => None,
+            },
+        };
+
+        let removed = store::delete_failovers(key_id).await?;
+        Ok(Json(json!({ "removed": removed, "key_id": key_id })).into_response())
+    }
+
     pub async fn v1_models(request: Request) -> laravel::Result<Response> {
         let key = match authenticate_v1_request(&request).await {
             Ok(key) => key,
@@ -1334,13 +1617,29 @@ mod handlers {
         Ok(Json(json!({ "object": "list", "data": data })).into_response())
     }
 
+    /// The request body of a `/v1` call, or the 400 for a body that is not JSON.
+    fn json_body(request: &Request) -> Result<Vec<u8>, Response> {
+        match request.content() {
+            Some(bytes) => Ok(bytes.to_vec()),
+            None => Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "request body must be JSON",
+            )),
+        }
+    }
+
     pub async fn v1_chat_completions(
         pool: Inject<ClientPool>,
         secret_store: Inject<dyn SecretStore>,
         exit_dialer: Inject<dyn ExitDialer>,
         request: Request,
     ) -> Response {
-        handle_model_call(request, Shape::Openai, pool, secret_store, exit_dialer).await
+        let body = match json_body(&request) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        handle_model_call(&request, &body, Shape::Openai, pool, secret_store, exit_dialer).await
     }
 
     pub async fn v1_messages(
@@ -1349,6 +1648,42 @@ mod handlers {
         exit_dialer: Inject<dyn ExitDialer>,
         request: Request,
     ) -> Response {
-        handle_model_call(request, Shape::Anthropic, pool, secret_store, exit_dialer).await
+        let body = match json_body(&request) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        handle_model_call(&request, &body, Shape::Anthropic, pool, secret_store, exit_dialer).await
+    }
+
+    /// `POST /v1/responses`: the OpenAI Responses shape. Qgateway speaks
+    /// OpenAI chat internally, so the body is translated before the call and
+    /// the answer, JSON or SSE, is translated back.
+    pub async fn v1_responses(
+        pool: Inject<ClientPool>,
+        secret_store: Inject<dyn SecretStore>,
+        exit_dialer: Inject<dyn ExitDialer>,
+        request: Request,
+    ) -> Response {
+        // The Key is checked before the body is read, as on every `/v1`
+        // route: a caller without one learns nothing about what is valid.
+        if let Err(response) = authenticate_v1_request(&request).await {
+            return response;
+        }
+        let body = match json_body(&request) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let (chat_body, dropped) = match responses::to_chat_request(&body) {
+            Ok(translated) => translated,
+            Err(response) => return response,
+        };
+        // The chat body carries the client's `model` verbatim, so the name it
+        // asked for is read back here for the translated answer.
+        let requested_model = serde_json::from_slice::<Value>(&chat_body)
+            .ok()
+            .and_then(|chat| chat.get("model").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_default();
+        let response = handle_model_call(&request, &chat_body, Shape::Openai, pool, secret_store, exit_dialer).await;
+        responses::from_chat_response(response, &requested_model, dropped).await
     }
 }

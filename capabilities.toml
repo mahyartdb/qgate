@@ -165,8 +165,22 @@ tests = [
     "default_secret_store_requires_authenticated_session_for_owner",
     "program_endpoint_dispatch_revalidates_c9_url_policy_before_dialing",
     "llm_endpoints_keys_v1_and_vault_seam_end_to_end",
+    "failover_tries_the_next_triple_only_on_retryable_failures_and_records_every_attempt",
+    "a_per_key_list_wins_over_the_global_list_and_the_loop_stops_at_its_end",
+    "failover_never_happens_once_the_stream_has_committed",
+    "failover_across_shapes_converts_the_request_and_the_answer_for_the_fallback",
+    "a_key_only_fails_over_to_a_model_it_is_allowed_to_call",
+    "failover_lists_validate_their_triples_and_follow_their_key_and_endpoint",
+    "the_failover_store_round_trips_through_set_replace_and_precedence",
+    "llm_failover_list_falls_back_before_commit_through_the_real_seams",
+    "llm_responses_shape_answers_through_the_real_seams",
+    "responses_shape_string_input_to_an_openai_endpoint_answers_a_response_object",
+    "responses_shape_typed_items_to_an_anthropic_endpoint_crosses_shapes",
+    "responses_shape_stream_relays_the_event_sequence_and_honours_the_commit_rule",
+    "responses_shape_refuses_what_it_does_not_store_or_translate",
+    "responses_shape_requires_the_key_and_the_allowlist_like_every_v1_route",
 ]
-note = "Full LLM Capability built and tested offline with recorded HTTP replays and real Vault + ProxyExit seams. LLM Key required on every /v1/* call (SHA-256 constant-time, allowlist, expiry, disable); same-shape passthrough preserves thinking + signature verbatim; cross-shape implements full DESIGN.md §9 disposition table with x-qgateway-dropped; SSE commit rule, usage normalization, retention pruning tick, and Llm/Index page verified. Live provider calls with Owner credentials remain manual."
+note = "Full LLM Capability built and tested offline with recorded HTTP replays and real Vault + ProxyExit seams. LLM Key required on every /v1/* call (SHA-256 constant-time, allowlist, expiry, disable); same-shape passthrough preserves thinking + signature verbatim; cross-shape implements full DESIGN.md §9 disposition table with x-qgateway-dropped; SSE commit rule, usage normalization, retention pruning tick, and Llm/Index page verified. Failover list: ordered (endpoint, model, level) triples, falls back only on 408/429/5xx/connect/TLS/timeout, only before commit, never on 400/401/403/404/422, per-Key lists win over the global list. /v1/responses: string and typed-item input, Responses events (created/delta/completed/error), tool calls as function_call items, previous_response_id refused with a clear message. Live provider calls with Owner credentials remain manual."
 owner_commit = ""
 
 [[capability]]
@@ -185,10 +199,17 @@ id = "llm"
 title = "LLM: Responses shape"
 crate_path = "crates/qgateway-llm"
 surface = "/v1/responses"
-state = "absent"
+state = "tested-offline"
 milestone = false
-tests = []
-note = "Later. previous_response_id needs stored input items; Codex ships its own Responses-to-chat shim."
+tests = [
+    "llm_responses_shape_answers_through_the_real_seams",
+    "responses_shape_string_input_to_an_openai_endpoint_answers_a_response_object",
+    "responses_shape_typed_items_to_an_anthropic_endpoint_crosses_shapes",
+    "responses_shape_stream_relays_the_event_sequence_and_honours_the_commit_rule",
+    "responses_shape_refuses_what_it_does_not_store_or_translate",
+    "responses_shape_requires_the_key_and_the_allowlist_like_every_v1_route",
+]
+note = "Responses translation in both directions over the existing chat/messages machinery (no Endpoint speaks Responses). String and typed-item input, Responses SSE events with the same commit rule, tool calls as function_call items, usage normalized. previous_response_id is refused with a clear message: Qgateway stores no input items; a Program keeps its own state."
 owner_commit = ""
 
 [[capability]]
@@ -196,10 +217,19 @@ id = "llm"
 title = "LLM: failover list"
 crate_path = "crates/qgateway-llm"
 surface = "ordered (endpoint, model, level) triples"
-state = "absent"
+state = "tested-offline"
 milestone = false
-tests = []
-note = "Later. Only on 408/429/5xx/connect/TLS/timeout, only before the first content delta, never on 4xx."
+tests = [
+    "failover_tries_the_next_triple_only_on_retryable_failures_and_records_every_attempt",
+    "a_per_key_list_wins_over_the_global_list_and_the_loop_stops_at_its_end",
+    "failover_never_happens_once_the_stream_has_committed",
+    "failover_across_shapes_converts_the_request_and_the_answer_for_the_fallback",
+    "a_key_only_fails_over_to_a_model_it_is_allowed_to_call",
+    "failover_lists_validate_their_triples_and_follow_their_key_and_endpoint",
+    "the_failover_store_round_trips_through_set_replace_and_precedence",
+    "llm_failover_list_falls_back_before_commit_through_the_real_seams",
+]
+note = "Per-Key or global ordered backup list. Falls back only on 408, 429, 5xx, connection failure, TLS failure and timeout, only before commit, never on 400, 401, 403, 404 or 422. Cross-shape fallback converts both request and answer. Every attempt lands in llm_requests."
 owner_commit = ""
 
 [[capability]]

@@ -242,7 +242,7 @@ fn detach(command: &mut std::process::Command) {
         command.creation_flags(0x0000_0008 | 0x0000_0200);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::os::unix::process::CommandExt;
         // A new process group: Ctrl+C in the terminal that ran `start`
@@ -307,9 +307,9 @@ fn without_our_output<T>(spawn: impl FnOnce() -> std::io::Result<T>) -> std::io:
     spawned
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn without_our_output<T>(spawn: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
-    // A process on Linux inherits only the three standard descriptors,
+    // A process on Unix inherits only the three standard descriptors,
     // and `Command` sets those from `Stdio`.
     spawn()
 }

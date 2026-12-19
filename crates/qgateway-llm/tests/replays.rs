@@ -1433,3 +1433,1408 @@ async fn program_endpoint_dispatch_revalidates_c9_url_policy_before_dialing() {
             .contains("not a global address")
     );
 }
+
+/// A 200 chat completion in OpenAI shape, as a fallback upstream answers.
+fn openai_ok(text: &str) -> MockResponse {
+    MockResponse::json(
+        "200 OK",
+        json!({
+            "id": "chatcmpl-fallback",
+            "object": "chat.completion",
+            "model": "gpt-5",
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": text },
+                "finish_reason": "stop"
+            }],
+            "usage": { "prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5 }
+        }),
+    )
+}
+
+/// Create an Endpoint against `upstream` and return its id.
+async fn create_endpoint_returning_id(
+    app: &Application,
+    name: &str,
+    upstream: &MockUpstream,
+    shape: &str,
+    models: Value,
+) -> i64 {
+    app.post("/api/llm/endpoints")
+        .json(json!({
+            "name": name,
+            "base_url": upstream.base_url,
+            "shape": shape,
+            "credential": "sk-failover-cred-0001",
+            "models": models,
+        }))
+        .await
+        .assert_created()
+        .json()["data"]["id"]
+        .as_i64()
+        .unwrap()
+}
+
+/// Make an LLM Key allowed to call every model named, and return its id and plaintext.
+async fn create_key_allowed(app: &Application, name: &str, allowed: &[&str]) -> (i64, String) {
+    let key_resp = app
+        .post("/api/llm/keys")
+        .json(json!({ "name": name, "allowed_models": allowed }))
+        .await;
+    key_resp.assert_created();
+    let body = key_resp.json();
+    (
+        body["data"]["id"].as_i64().unwrap(),
+        body["key"].as_str().unwrap().to_owned(),
+    )
+}
+
+/// `(status, outcome)` of every traffic row for one Endpoint, oldest first.
+fn rows_for(traffic: &Value, endpoint: &str) -> Vec<(i64, String)> {
+    let mut rows: Vec<(i64, i64, String)> = traffic["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["endpoint"] == endpoint)
+        .map(|r| {
+            (
+                r["id"].as_i64().unwrap(),
+                r["status_code"].as_i64().unwrap(),
+                r["outcome"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    rows.sort_by_key(|(id, _, _)| *id);
+    rows.into_iter().map(|(_, status, outcome)| (status, outcome)).collect()
+}
+
+async fn traffic(app: &Application) -> Value {
+    app.get("/api/llm/requests?limit=500").await.assert_ok().json()
+}
+
+#[tokio::test]
+async fn failover_tries_the_next_triple_only_on_retryable_failures_and_records_every_attempt() {
+    let dir = TempDir::new().unwrap();
+    let app = build_app(&dir, Arc::new(TestOwnerSecretStore::new()));
+    app.command("migrate").await.assert_successful();
+
+    let primary = MockUpstream::start(vec![
+        MockResponse::json("503 Service Unavailable", json!({ "error": { "message": "down" } })),
+        MockResponse::json(
+            "400 Bad Request",
+            json!({ "error": { "message": "bad input verbatim" } }),
+        ),
+        MockResponse::json(
+            "503 Service Unavailable",
+            json!({ "error": { "message": "down again" } }),
+        ),
+    ])
+    .await;
+    let fallback = MockUpstream::start(vec![openai_ok("from the fallback")]).await;
+
+    create_endpoint_returning_id(&app, "primary", &primary, "openai", json!([{ "model_id": "gpt-5" }])).await;
+    let fallback_id =
+        create_endpoint_returning_id(&app, "fallback", &fallback, "openai", json!([{ "model_id": "gpt-5" }])).await;
+
+    // The global list, as an unlocked Owner sets it.
+    let put = app
+        .put("/api/llm/failovers")
+        .json(json!({
+            "key_id": null,
+            "triples": [{ "endpoint_id": fallback_id, "model_id": "gpt-5", "level": null }]
+        }))
+        .await;
+    assert_eq!(put.status(), 200, "put failovers: {}", put.text());
+    let listed = app.get("/api/llm/failovers").await.assert_ok().json();
+    let rows = listed["data"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["position"], 1);
+    assert_eq!(rows[0]["endpoint_id"], fallback_id);
+    assert_eq!(rows[0]["model_id"], "gpt-5");
+    assert_eq!(rows[0]["key_id"], Value::Null);
+
+    let (_key_id, llm_key) = create_key_allowed(&app, "failover-key", &["primary/gpt-5", "fallback/gpt-5"]).await;
+
+    // 1. A 503 on the primary fails over to the next triple.
+    let fell_back = app
+        .post("/v1/chat/completions")
+        .token(&llm_key)
+        .json(json!({ "model": "primary/gpt-5", "messages": [{ "role": "user", "content": "hi" }] }))
+        .await;
+    fell_back.assert_ok();
+    assert_eq!(
+        fell_back.json()["choices"][0]["message"]["content"],
+        "from the fallback"
+    );
+    assert_eq!(primary.hit_count(), 1);
+    assert_eq!(fallback.hit_count(), 1);
+    let sent = &fallback.requests()[0];
+    assert_eq!(sent.path, "/chat/completions");
+    assert_eq!(
+        sent.header("authorization"),
+        Some("Bearer sk-failover-cred-0001"),
+        "the fallback is called with its own Credential"
+    );
+
+    // 2. A 400 on the primary is the client's answer, verbatim; the fallback is not called.
+    let refused = app
+        .post("/v1/chat/completions")
+        .token(&llm_key)
+        .json(json!({ "model": "primary/gpt-5", "messages": [{ "role": "user", "content": "hi" }] }))
+        .await;
+    refused.assert_bad_request();
+    assert_eq!(refused.json()["error"]["message"], "bad input verbatim");
+    assert_eq!(primary.hit_count(), 2);
+    assert_eq!(fallback.hit_count(), 1, "a Permanent failure must not fail over");
+
+    // Every attempt is a row: the failed primary, the fallback that answered,
+    // then the 400 that stopped the second request.
+    let rows = traffic(&app).await;
+    let mut primary_rows = rows_for(&rows, "primary");
+    primary_rows.sort();
+    assert_eq!(primary_rows, vec![(400, "error".to_owned()), (503, "error".to_owned())]);
+    assert_eq!(rows_for(&rows, "fallback"), vec![(200, "failed-over".to_owned())]);
+    assert!(
+        rows["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["model"] == "primary/gpt-5"),
+        "every row names the Model the client asked for"
+    );
+
+    // 3. Removing the list returns to single-Endpoint behaviour: the 503 is the answer.
+    let removed = app.delete("/api/llm/failovers").body("{}").await;
+    assert_eq!(removed.status(), 200, "{}", removed.text());
+    let after = app.get("/api/llm/failovers").await.assert_ok().json();
+    assert!(after["data"].as_array().unwrap().is_empty());
+
+    let alone = app
+        .post("/v1/chat/completions")
+        .token(&llm_key)
+        .json(json!({ "model": "primary/gpt-5", "messages": [{ "role": "user", "content": "hi" }] }))
+        .await;
+    alone.assert_status(503);
+    assert_eq!(fallback.hit_count(), 1, "no list, no failover");
+    assert_eq!(rows_for(&traffic(&app).await, "primary").len(), 3);
+}
+
+#[tokio::test]
+async fn a_per_key_list_wins_over_the_global_list_and_the_loop_stops_at_its_end() {
+    let dir = TempDir::new().unwrap();
+    let app = build_app(&dir, Arc::new(TestOwnerSecretStore::new()));
+    app.command("migrate").await.assert_successful();
+
+    let unavail = |msg: &str| MockResponse::json("503 Service Unavailable", json!({ "error": { "message": msg } }));
+    let primary = MockUpstream::start(vec![unavail("p down")]).await;
+    let second = MockUpstream::start(vec![unavail("s down")]).await;
+    let third = MockUpstream::start(vec![unavail("t down")]).await;
+    // Named only by the global list, which the per-Key list overrides.
+    let global_only = MockUpstream::start(vec![openai_ok("never reached")]).await;
+
+    create_endpoint_returning_id(&app, "primary", &primary, "openai", json!([{ "model_id": "gpt-5" }])).await;
+    let second_id =
+        create_endpoint_returning_id(&app, "second", &second, "openai", json!([{ "model_id": "gpt-5" }])).await;
+    let third_id =
+        create_endpoint_returning_id(&app, "third", &third, "openai", json!([{ "model_id": "gpt-5" }])).await;
+    let global_id = create_endpoint_returning_id(
+        &app,
+        "globalonly",
+        &global_only,
+        "openai",
+        json!([{ "model_id": "gpt-5" }]),
+    )
+    .await;
+
+    let (key_id, llm_key) = create_key_allowed(
+        &app,
+        "list-key",
+        &["primary/gpt-5", "second/gpt-5", "third/gpt-5", "globalonly/gpt-5"],
+    )
+    .await;
+
+    app.put("/api/llm/failovers")
+        .json(json!({ "key_id": null, "triples": [{ "endpoint_id": global_id, "model_id": "gpt-5", "level": null }] }))
+        .await
+        .assert_ok();
+    app.put("/api/llm/failovers")
+        .json(json!({
+            "key_id": key_id,
+            "triples": [
+                { "endpoint_id": second_id, "model_id": "gpt-5", "level": null },
+                { "endpoint_id": third_id, "model_id": "gpt-5", "level": null }
+            ]
+        }))
+        .await
+        .assert_ok();
+
+    // Every target fails. The list is two triples long, so the third failure
+    // is the client's answer and the loop stops: one hit each, no more.
+    let last = app
+        .post("/v1/chat/completions")
+        .token(&llm_key)
+        .json(json!({ "model": "primary/gpt-5", "messages": [{ "role": "user", "content": "hi" }] }))
+        .await;
+    last.assert_status(503);
+    assert_eq!(last.json()["error"]["message"], "t down");
+    assert_eq!(
+        (
+            primary.hit_count(),
+            second.hit_count(),
+            third.hit_count(),
+            global_only.hit_count()
+        ),
+        (1, 1, 1, 0),
+        "the per-Key list is used in order and the global list is not"
+    );
+
+    let rows = traffic(&app).await;
+    assert_eq!(rows_for(&rows, "primary"), vec![(503, "error".to_owned())]);
+    assert_eq!(rows_for(&rows, "second"), vec![(503, "error".to_owned())]);
+    assert_eq!(rows_for(&rows, "third"), vec![(503, "error".to_owned())]);
+    assert!(rows_for(&rows, "globalonly").is_empty());
+}
+
+#[tokio::test]
+async fn failover_never_happens_once_the_stream_has_committed() {
+    let dir = TempDir::new().unwrap();
+    let app = build_app(&dir, Arc::new(TestOwnerSecretStore::new()));
+    app.command("migrate").await.assert_successful();
+
+    // The primary commits on the first text delta, then the connection drops.
+    let primary = MockUpstream::start(vec![MockResponse::sse(vec![
+        "data: {\"id\":\"chatcmpl-c\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+        "data: {\"id\":\"chatcmpl-c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"halfway\"}}]}\n\n",
+        "data: {\"id\":\"chatcmpl-c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"never arrives\"}}]}\n\n",
+    ])
+    .with_chunk_delay(Duration::from_millis(10))
+    .with_abrupt_close_after(2)])
+    .await;
+    // The same drop, before any content: only a role-only chunk, then closed.
+    let early = MockUpstream::start(vec![MockResponse::sse(vec![
+        "data: {\"id\":\"chatcmpl-e\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+        "data: {\"id\":\"chatcmpl-e\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"never seen\"}}]}\n\n",
+    ])
+    .with_chunk_delay(Duration::from_millis(10))
+    .with_abrupt_close_after(1)])
+    .await;
+    let fallback = MockUpstream::start(vec![
+        MockResponse::sse(vec![
+            "data: {\"id\":\"chatcmpl-f\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"fallback one\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        ]),
+        MockResponse::sse(vec![
+            "data: {\"id\":\"chatcmpl-f\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"fallback two\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        ]),
+    ])
+    .await;
+
+    create_endpoint_returning_id(&app, "primary", &primary, "openai", json!([{ "model_id": "gpt-5" }])).await;
+    create_endpoint_returning_id(&app, "early", &early, "openai", json!([{ "model_id": "gpt-5" }])).await;
+    let fallback_id =
+        create_endpoint_returning_id(&app, "fallback", &fallback, "openai", json!([{ "model_id": "gpt-5" }])).await;
+
+    app.put("/api/llm/failovers")
+        .json(
+            json!({ "key_id": null, "triples": [{ "endpoint_id": fallback_id, "model_id": "gpt-5", "level": null }] }),
+        )
+        .await
+        .assert_ok();
+
+    let (_key_id, llm_key) =
+        create_key_allowed(&app, "stream-key", &["primary/gpt-5", "early/gpt-5", "fallback/gpt-5"]).await;
+    let call = |model: &'static str| json!({ "model": model, "stream": true, "messages": [{ "role": "user", "content": "hi" }] });
+
+    // 1. Committed, then dead: the commit rule stands, no failover.
+    let streamed = app
+        .post("/v1/chat/completions")
+        .token(&llm_key)
+        .json(call("primary/gpt-5"))
+        .await;
+    streamed.assert_ok();
+    let body = streamed.text();
+    assert!(body.contains("halfway"), "got: {body}");
+    assert!(
+        !body.contains("fallback"),
+        "a committed stream must not fail over: {body}"
+    );
+    assert!(
+        body.contains("\"error\""),
+        "the client gets the shape's own error event: {body}"
+    );
+    assert!(!body.contains("[DONE]"));
+    assert_eq!(fallback.hit_count(), 0);
+
+    // 2. Dead before any content: the failure is pre-commit, so it fails over.
+    let retried = app
+        .post("/v1/chat/completions")
+        .token(&llm_key)
+        .json(call("early/gpt-5"))
+        .await;
+    retried.assert_ok();
+    let retried_body = retried.text();
+    assert!(
+        retried_body.contains("fallback one"),
+        "a pre-commit drop must fail over: {retried_body}"
+    );
+    assert!(retried_body.contains("data: [DONE]"));
+    assert_eq!(fallback.hit_count(), 1);
+
+    let rows = traffic(&app).await;
+    assert_eq!(rows_for(&rows, "primary"), vec![(200, "partial".to_owned())]);
+    assert_eq!(rows_for(&rows, "early"), vec![(502, "error".to_owned())]);
+    assert_eq!(rows_for(&rows, "fallback"), vec![(200, "failed-over".to_owned())]);
+}
+
+#[tokio::test]
+async fn failover_across_shapes_converts_the_request_and_the_answer_for_the_fallback() {
+    let dir = TempDir::new().unwrap();
+    let app = build_app(&dir, Arc::new(TestOwnerSecretStore::new()));
+    app.command("migrate").await.assert_successful();
+
+    let openai_down = MockUpstream::start(vec![MockResponse::json(
+        "503 Service Unavailable",
+        json!({ "error": { "message": "openai down" } }),
+    )])
+    .await;
+    let anthropic_up = MockUpstream::start(vec![MockResponse::json(
+        "200 OK",
+        json!({
+            "id": "msg_fallback",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-4-6",
+            "content": [{ "type": "text", "text": "Hello from Claude" }],
+            "stop_reason": "end_turn",
+            "usage": { "input_tokens": 7, "output_tokens": 2 }
+        }),
+    )])
+    .await;
+
+    create_endpoint_returning_id(
+        &app,
+        "oaiprimary",
+        &openai_down,
+        "openai",
+        json!([{ "model_id": "gpt-5" }]),
+    )
+    .await;
+    let anthropic_id = create_endpoint_returning_id(
+        &app,
+        "anthropicfallback",
+        &anthropic_up,
+        "anthropic",
+        json!([{ "model_id": "claude-sonnet-4-6", "levels": ["low", "high"] }]),
+    )
+    .await;
+
+    // The triple carries a Level, so the fallback is asked for `high` reasoning.
+    app.put("/api/llm/failovers")
+        .json(json!({
+            "key_id": null,
+            "triples": [{ "endpoint_id": anthropic_id, "model_id": "claude-sonnet-4-6", "level": "high" }]
+        }))
+        .await
+        .assert_ok();
+
+    let (_key_id, llm_key) = create_key_allowed(
+        &app,
+        "xshape-key",
+        &["oaiprimary/gpt-5", "anthropicfallback/claude-sonnet-4-6"],
+    )
+    .await;
+
+    // An OpenAI-shaped client: the request is converted to Anthropic for the
+    // fallback, and its answer back to OpenAI shape.
+    let answer = app
+        .post("/v1/chat/completions")
+        .token(&llm_key)
+        .json(json!({
+            "model": "oaiprimary/gpt-5",
+            "max_tokens": 256,
+            "messages": [{ "role": "user", "content": "Say hi" }]
+        }))
+        .await;
+    answer.assert_ok();
+    let body = answer.json();
+    assert_eq!(body["object"], "chat.completion");
+    assert_eq!(body["choices"][0]["message"]["content"], "Hello from Claude");
+    assert_eq!(body["usage"]["prompt_tokens"], 7);
+    assert_eq!(body["usage"]["completion_tokens"], 2);
+    assert_eq!(
+        body["model"], "claude-sonnet-4-6",
+        "the answer carries the upstream's `model` verbatim, as every converted answer does"
+    );
+
+    let sent = &anthropic_up.requests()[0];
+    assert_eq!(sent.path, "/messages");
+    let sent_json: Value = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(sent_json["model"], "claude-sonnet-4-6");
+    assert_eq!(sent_json["max_tokens"], 256);
+    assert_eq!(
+        sent_json["messages"][0]["content"],
+        json!([{ "type": "text", "text": "Say hi" }]),
+        "the message is converted to Anthropic content blocks"
+    );
+    assert_eq!(
+        sent_json["thinking"],
+        json!({ "type": "enabled", "budget_tokens": 8192 }),
+        "the triple's Level is applied to the fallback request"
+    );
+    assert_eq!(sent.header("x-api-key"), Some("sk-failover-cred-0001"));
+    assert_eq!(sent.header("anthropic-version"), Some("2023-06-01"));
+
+    let rows = traffic(&app).await;
+    assert_eq!(rows_for(&rows, "oaiprimary"), vec![(503, "error".to_owned())]);
+    assert_eq!(
+        rows_for(&rows, "anthropicfallback"),
+        vec![(200, "failed-over".to_owned())]
+    );
+    let fallback_row = rows["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["endpoint"] == "anthropicfallback")
+        .unwrap();
+    assert_eq!(fallback_row["input_tokens"], 7);
+    assert_eq!(fallback_row["output_tokens"], 2);
+}
+
+#[tokio::test]
+async fn a_key_only_fails_over_to_a_model_it_is_allowed_to_call() {
+    let dir = TempDir::new().unwrap();
+    let app = build_app(&dir, Arc::new(TestOwnerSecretStore::new()));
+    app.command("migrate").await.assert_successful();
+
+    let unavail = || MockResponse::json("503 Service Unavailable", json!({ "error": { "message": "down" } }));
+    let primary = MockUpstream::start(vec![unavail()]).await;
+    let forbidden = MockUpstream::start(vec![openai_ok("not for this key")]).await;
+    let allowed = MockUpstream::start(vec![openai_ok("for this key")]).await;
+
+    create_endpoint_returning_id(&app, "primary", &primary, "openai", json!([{ "model_id": "gpt-5" }])).await;
+    let forbidden_id = create_endpoint_returning_id(
+        &app,
+        "forbidden",
+        &forbidden,
+        "openai",
+        json!([{ "model_id": "gpt-5" }]),
+    )
+    .await;
+    let allowed_id =
+        create_endpoint_returning_id(&app, "allowed", &allowed, "openai", json!([{ "model_id": "gpt-5" }])).await;
+
+    app.put("/api/llm/failovers")
+        .json(json!({
+            "key_id": null,
+            "triples": [
+                { "endpoint_id": forbidden_id, "model_id": "gpt-5", "level": null },
+                { "endpoint_id": allowed_id, "model_id": "gpt-5", "level": null }
+            ]
+        }))
+        .await
+        .assert_ok();
+
+    let (_key_id, llm_key) = create_key_allowed(&app, "narrow-key", &["primary/gpt-5", "allowed/gpt-5"]).await;
+
+    let answer = app
+        .post("/v1/chat/completions")
+        .token(&llm_key)
+        .json(json!({ "model": "primary/gpt-5", "messages": [{ "role": "user", "content": "hi" }] }))
+        .await;
+    answer.assert_ok();
+    assert_eq!(answer.json()["choices"][0]["message"]["content"], "for this key");
+    assert_eq!(forbidden.hit_count(), 0, "a list never widens a Key's allowlist");
+    assert_eq!(allowed.hit_count(), 1);
+}
+
+#[tokio::test]
+async fn failover_lists_validate_their_triples_and_follow_their_key_and_endpoint() {
+    let dir = TempDir::new().unwrap();
+    let owner_store = Arc::new(TestOwnerSecretStore::new());
+    let app = build_app(&dir, Arc::clone(&owner_store));
+    app.command("migrate").await.assert_successful();
+
+    let upstream = MockUpstream::start(vec![openai_ok("unused")]).await;
+    let endpoint_id = create_endpoint_returning_id(
+        &app,
+        "listed",
+        &upstream,
+        "openai",
+        json!([{ "model_id": "gpt-5", "levels": ["low", "high"] }]),
+    )
+    .await;
+    let (key_id, _plaintext) = create_key_allowed(&app, "list-owner", &["listed/gpt-5"]).await;
+
+    // An unknown Endpoint, an unregistered Model and an undeclared Level are
+    // each refused, naming the field, and nothing is stored.
+    for (triples, field) in [
+        (
+            json!([{ "endpoint_id": 9999, "model_id": "gpt-5", "level": null }]),
+            "triples[0].endpoint_id",
+        ),
+        (
+            json!([{ "endpoint_id": endpoint_id, "model_id": "nope", "level": null }]),
+            "triples[0].model_id",
+        ),
+        (
+            json!([{ "endpoint_id": endpoint_id, "model_id": "gpt-5", "level": "max" }]),
+            "triples[0].level",
+        ),
+    ] {
+        let refused = app
+            .put("/api/llm/failovers")
+            .json(json!({ "key_id": key_id, "triples": triples }))
+            .await;
+        refused.assert_bad_request();
+        let message = refused.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(message.starts_with(field), "expected `{field}` in `{message}`");
+    }
+    app.put("/api/llm/failovers")
+        .json(json!({ "key_id": 424242, "triples": [] }))
+        .await
+        .assert_not_found();
+    assert!(
+        app.get("/api/llm/failovers").await.assert_ok().json()["data"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "a refused list stores nothing"
+    );
+
+    // A list is replaced whole: the second PUT leaves two rows, positions 1 and 2.
+    app.put("/api/llm/failovers")
+        .json(json!({ "key_id": key_id, "triples": [{ "endpoint_id": endpoint_id, "model_id": "gpt-5" }] }))
+        .await
+        .assert_ok();
+    let saved = app
+        .put("/api/llm/failovers")
+        .json(json!({
+            "key_id": key_id,
+            "triples": [
+                { "endpoint_id": endpoint_id, "model_id": "gpt-5", "level": "high" },
+                { "endpoint_id": endpoint_id, "model_id": "gpt-5", "level": null }
+            ]
+        }))
+        .await
+        .assert_ok()
+        .json();
+    let saved = saved["data"].as_array().unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(
+        (saved[0]["position"].as_i64(), saved[1]["position"].as_i64()),
+        (Some(1), Some(2))
+    );
+    assert_eq!(saved[0]["level"], "high");
+    assert_eq!(saved[1]["level"], Value::Null);
+    assert_eq!(saved[0]["key_id"], key_id);
+
+    // Only the unlocked Owner may read or change a list: a list names Owner Endpoints.
+    owner_store.set_owner_unlocked(false);
+    let forbidden = app
+        .put("/api/llm/failovers")
+        .json(json!({ "key_id": key_id, "triples": [] }))
+        .await;
+    forbidden.assert_forbidden();
+    app.get("/api/llm/failovers").await.assert_forbidden();
+    app.delete("/api/llm/failovers").body("{}").await.assert_forbidden();
+    owner_store.set_owner_unlocked(true);
+    let kept = app.get("/api/llm/failovers").await.assert_ok().json();
+    assert_eq!(
+        kept["data"].as_array().unwrap().len(),
+        2,
+        "a refused write changes nothing"
+    );
+
+    // An empty list clears it.
+    app.put("/api/llm/failovers")
+        .json(json!({ "key_id": key_id, "triples": [] }))
+        .await
+        .assert_ok();
+    assert!(
+        app.get("/api/llm/failovers").await.assert_ok().json()["data"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Deleting the Key removes its list.
+    app.put("/api/llm/failovers")
+        .json(json!({ "key_id": key_id, "triples": [{ "endpoint_id": endpoint_id, "model_id": "gpt-5" }] }))
+        .await
+        .assert_ok();
+    app.delete(format!("/api/llm/keys/{key_id}")).await.assert_ok();
+    assert!(
+        app.get("/api/llm/failovers").await.assert_ok().json()["data"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Deleting the Endpoint removes it from the global list.
+    app.put("/api/llm/failovers")
+        .json(json!({ "key_id": null, "triples": [{ "endpoint_id": endpoint_id, "model_id": "gpt-5" }] }))
+        .await
+        .assert_ok();
+    app.delete("/api/llm/endpoints/listed").await.assert_ok();
+    assert!(
+        app.get("/api/llm/failovers").await.assert_ok().json()["data"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn the_failover_store_round_trips_through_set_replace_and_precedence() {
+    let dir = TempDir::new().unwrap();
+    let app = build_app(&dir, Arc::new(TestOwnerSecretStore::new()));
+    app.command("migrate").await.assert_successful();
+
+    let triple = |endpoint_id: i64, model_id: &str, level: Option<&str>| store::NewFailoverTriple {
+        endpoint_id,
+        model_id: model_id.to_owned(),
+        level: level.map(str::to_owned),
+    };
+
+    app.scope(async || {
+        use qgateway_llm::store;
+
+        // A fresh database has no list.
+        assert!(store::failovers_for(None).await.unwrap().is_empty());
+        assert!(store::failovers_for(Some(7)).await.unwrap().is_empty());
+
+        // A global list, two triples, in the order given.
+        let global = store::set_failovers(
+            None,
+            vec![triple(1, "gpt-5", None), triple(2, "claude-sonnet-4-6", Some("high"))],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            global.iter().map(|t| t.position).collect::<Vec<_>>(),
+            vec![1, 2],
+            "positions run 1..n"
+        );
+        assert_eq!(global[1].level.as_deref(), Some("high"));
+        assert!(global.iter().all(|t| t.key_id.is_none()));
+
+        // A Key with no list of its own inherits the global one.
+        let inherited = store::failovers_for(Some(7)).await.unwrap();
+        assert_eq!(inherited, global);
+
+        // Its own list replaces the inheritance, and does not touch the global one.
+        let own = store::set_failovers(Some(7), vec![triple(3, "o3", None)])
+            .await
+            .unwrap();
+        assert_eq!(own[0].key_id, Some(7));
+        assert_eq!(own[0].position, 1);
+        let for_seven = store::failovers_for(Some(7)).await.unwrap();
+        assert_eq!(for_seven.len(), 1);
+        assert_eq!(for_seven[0].endpoint_id, 3);
+        assert_eq!(store::failovers_for(Some(8)).await.unwrap(), global);
+        assert_eq!(store::failovers_for(None).await.unwrap(), global);
+
+        // Replacing a list leaves only the new triples: one transaction, delete then insert.
+        let replaced = store::set_failovers(
+            Some(7),
+            vec![triple(4, "a", None), triple(5, "b", None), triple(6, "c", None)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(replaced.len(), 3);
+        let for_seven = store::failovers_for(Some(7)).await.unwrap();
+        assert_eq!(
+            for_seven.iter().map(|t| t.endpoint_id).collect::<Vec<_>>(),
+            vec![4, 5, 6]
+        );
+        assert_eq!(for_seven.iter().map(|t| t.position).collect::<Vec<_>>(), vec![1, 2, 3]);
+
+        // An empty list removes it, and the Key inherits the global one again.
+        store::set_failovers(Some(7), Vec::new()).await.unwrap();
+        assert_eq!(store::failovers_for(Some(7)).await.unwrap(), global);
+
+        assert!(store::delete_failovers(None).await.unwrap());
+        assert!(!store::delete_failovers(None).await.unwrap(), "nothing left to remove");
+        assert!(store::failovers_for(Some(8)).await.unwrap().is_empty());
+
+        // Deleting one Key's list leaves another Key's list alone.
+        store::set_failovers(Some(9), vec![triple(9, "x", None)]).await.unwrap();
+        store::set_failovers(Some(10), vec![triple(10, "y", None)])
+            .await
+            .unwrap();
+        assert!(store::delete_failovers(Some(9)).await.unwrap());
+        assert!(store::failovers_for(Some(9)).await.unwrap().is_empty());
+        assert_eq!(store::failovers_for(Some(10)).await.unwrap().len(), 1);
+    })
+    .await;
+}
+
+/// `(event name, parsed data)` of every event in an SSE body, in order.
+fn sse_events(body: &str) -> Vec<(String, Value)> {
+    body.split("\n\n")
+        .filter(|frame| frame.contains("data:"))
+        .map(|frame| {
+            let name = frame
+                .lines()
+                .find_map(|line| line.strip_prefix("event: "))
+                .unwrap_or_default()
+                .to_owned();
+            let data = frame
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (name, serde_json::from_str(&data).unwrap_or(Value::Null))
+        })
+        .collect()
+}
+
+/// A 200 chat completion in OpenAI shape with the given text and usage.
+fn chat_ok(text: &str, prompt_tokens: u64, completion_tokens: u64) -> MockResponse {
+    MockResponse::json(
+        "200 OK",
+        json!({
+            "id": "chatcmpl-resp",
+            "object": "chat.completion",
+            "model": "gpt-5",
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": text },
+                "finish_reason": "stop"
+            }],
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens
+            }
+        }),
+    )
+}
+
+/// Assert `body` is a Responses `response` object carrying `text`, and return it.
+fn assert_response_object(body: &Value, text: &str, requested_model: &str) {
+    assert_eq!(body["object"], "response", "got: {body}");
+    assert_eq!(body["status"], "completed", "got: {body}");
+    assert!(
+        body["id"].as_str().is_some_and(|id| id.starts_with("resp_")),
+        "got: {body}"
+    );
+    assert_eq!(
+        body["model"], requested_model,
+        "the answer echoes the name the client asked for"
+    );
+    assert_eq!(body["output"][0]["type"], "message", "got: {body}");
+    assert_eq!(body["output"][0]["role"], "assistant");
+    assert_eq!(body["output"][0]["status"], "completed");
+    assert!(
+        body["output"][0]["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("msg_")),
+        "got: {body}"
+    );
+    assert_eq!(body["output"][0]["content"][0]["type"], "output_text", "got: {body}");
+    assert_eq!(body["output"][0]["content"][0]["text"], text, "got: {body}");
+    assert_eq!(body["previous_response_id"], Value::Null, "Qgateway continues nothing");
+    assert_eq!(body["store"], false, "Qgateway stores nothing");
+}
+
+#[tokio::test]
+async fn responses_shape_string_input_to_an_openai_endpoint_answers_a_response_object() {
+    let dir = TempDir::new().unwrap();
+    let app = build_app(&dir, Arc::new(TestOwnerSecretStore::new()));
+    app.command("migrate").await.assert_successful();
+
+    let upstream = MockUpstream::start(vec![
+        chat_ok("pong from chat", 11, 4),
+        chat_ok("thought about it", 3, 2),
+    ])
+    .await;
+    let (_key_id, llm_key) = create_endpoint_and_key(
+        &app,
+        "respopenai",
+        &upstream.base_url,
+        "openai",
+        "sk-resp-cred-7777",
+        json!([{ "model_id": "gpt-5" }]),
+        None,
+    )
+    .await;
+
+    let resp = app
+        .post("/v1/responses")
+        .token(&llm_key)
+        .json(json!({
+            "model": "respopenai/gpt-5",
+            "input": "ping",
+            "max_output_tokens": 64
+        }))
+        .await;
+
+    resp.assert_ok();
+    assert!(resp.header(DROPPED_HEADER).is_none(), "nothing was dropped");
+    let body = resp.json();
+    assert_response_object(&body, "pong from chat", "respopenai/gpt-5");
+    assert_eq!(
+        body["usage"],
+        json!({
+            "input_tokens": 11,
+            "output_tokens": 4,
+            "total_tokens": 15,
+            "input_tokens_details": { "cached_tokens": 0, "cache_write_tokens": 0 },
+            "output_tokens_details": { "reasoning_tokens": 0 }
+        }),
+        "usage is normalised into the Responses shape: {}",
+        body["usage"]
+    );
+
+    // The Endpoint is asked in its own shape: a chat completion, never Responses.
+    let sent = &upstream.requests()[0];
+    assert_eq!(sent.path, "/chat/completions");
+    assert_eq!(sent.header("authorization"), Some("Bearer sk-resp-cred-7777"));
+    let sent_json: Value = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(
+        sent_json["messages"],
+        json!([{ "role": "user", "content": "ping" }]),
+        "a string `input` is one user message: {}",
+        sent_json["messages"]
+    );
+    assert_eq!(
+        sent_json["max_tokens"], 64,
+        "`max_output_tokens` is chat's `max_tokens`"
+    );
+    assert!(
+        sent_json.get("input").is_none(),
+        "no Responses field reaches the Endpoint"
+    );
+    assert!(sent_json.get("stream").is_none() || sent_json["stream"] == Value::Bool(false));
+
+    // Toward an OpenAI Endpoint `reasoning.effort` has its chat equivalent.
+    let reasoned = app
+        .post("/v1/responses")
+        .token(&llm_key)
+        .json(json!({
+            "model": "respopenai/gpt-5",
+            "input": "think",
+            "reasoning": { "effort": "high" }
+        }))
+        .await;
+    reasoned.assert_ok();
+    assert!(reasoned.header(DROPPED_HEADER).is_none(), "nothing was dropped");
+    let sent_reason: Value = serde_json::from_str(&upstream.requests()[1].body).unwrap();
+    assert_eq!(sent_reason["reasoning_effort"], "high", "got: {sent_reason}");
+    assert!(
+        sent_reason.get("reasoning").is_none(),
+        "the Responses form itself is not forwarded"
+    );
+
+    // The traffic rows carry the normalized counts, as for every shape.
+    let traffic = app.get("/api/llm/requests").await.assert_ok().json();
+    let row = traffic["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["input_tokens"] == 11)
+        .expect("the first call's row");
+    assert_eq!(row["output_tokens"], 4);
+    assert_eq!(row["outcome"], "ok");
+}
+
+#[tokio::test]
+async fn responses_shape_typed_items_to_an_anthropic_endpoint_crosses_shapes() {
+    let dir = TempDir::new().unwrap();
+    let app = build_app(&dir, Arc::new(TestOwnerSecretStore::new()));
+    app.command("migrate").await.assert_successful();
+
+    let upstream = MockUpstream::start(vec![MockResponse::json(
+        "200 OK",
+        json!({
+            "id": "msg_resp_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-4-6",
+            "content": [{ "type": "text", "text": "pong from claude" }],
+            "stop_reason": "end_turn",
+            "usage": {
+                "input_tokens": 100,
+                "cache_read_input_tokens": 200,
+                "cache_creation_input_tokens": 50,
+                "output_tokens": 6
+            }
+        }),
+    )])
+    .await;
+    let (_key_id, llm_key) = create_endpoint_and_key(
+        &app,
+        "respanthropic",
+        &upstream.base_url,
+        "anthropic",
+        "sk-ant-resp-8888",
+        json!([{ "model_id": "claude-sonnet-4-6" }]),
+        None,
+    )
+    .await;
+
+    let resp = app
+        .post("/v1/responses")
+        .token(&llm_key)
+        .json(json!({
+            "model": "respanthropic/claude-sonnet-4-6",
+            "instructions": "Be terse.",
+            "input": [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": "ping" }]
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{ "type": "output_text", "text": "pong?" }]
+                },
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        { "type": "input_text", "text": "and " },
+                        { "type": "input_text", "text": "again" }
+                    ]
+                }
+            ],
+            "max_output_tokens": 256,
+            "reasoning": { "effort": "high", "summary": "auto" },
+            "store": true
+        }))
+        .await;
+
+    resp.assert_ok();
+    // `store` and `reasoning.summary` have no chat equivalent at all;
+    // `reasoning.effort` has one (`reasoning_effort`) that the §9 table then
+    // drops toward Anthropic, where a Level is how reasoning is asked for.
+    // All three are reported, never dropped silently.
+    resp.assert_header(DROPPED_HEADER, "store, reasoning.summary, reasoning_effort");
+    let body = resp.json();
+    assert_response_object(&body, "pong from claude", "respanthropic/claude-sonnet-4-6");
+    assert_eq!(
+        body["usage"]["input_tokens"], 350,
+        "100 + 200 + 50 merged: {}",
+        body["usage"]
+    );
+    assert_eq!(body["usage"]["output_tokens"], 6);
+    assert_eq!(body["usage"]["total_tokens"], 356);
+
+    // The request reached the Anthropic Endpoint converted by the §9 table.
+    let sent = &upstream.requests()[0];
+    assert_eq!(sent.path, "/messages");
+    assert_eq!(sent.header("x-api-key"), Some("sk-ant-resp-8888"));
+    let sent_json: Value = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(sent_json["system"], "Be terse.", "`instructions` is the system prompt");
+    assert_eq!(
+        sent_json["max_tokens"], 256,
+        "`max_output_tokens` is Anthropic's `max_tokens`"
+    );
+    assert!(
+        sent_json.get("reasoning_effort").is_none(),
+        "nothing untranslated is sent upstream: {}",
+        sent_json
+    );
+    assert_eq!(
+        sent_json["messages"],
+        json!([
+            { "role": "user", "content": [{ "type": "text", "text": "ping" }] },
+            { "role": "assistant", "content": [{ "type": "text", "text": "pong?" }] },
+            { "role": "user", "content": [{ "type": "text", "text": "and again" }] }
+        ]),
+        "text parts of one message are joined: {}",
+        sent_json["messages"]
+    );
+}
+
+#[tokio::test]
+async fn responses_shape_stream_relays_the_event_sequence_and_honours_the_commit_rule() {
+    let dir = TempDir::new().unwrap();
+    let app = build_app(&dir, Arc::new(TestOwnerSecretStore::new()));
+    app.command("migrate").await.assert_successful();
+
+    let upstream = MockUpstream::start(vec![
+        // 1. A clean chat stream: role-only, two text deltas, finish, usage, [DONE].
+        MockResponse::sse(vec![
+            "data: {\"id\":\"chatcmpl-s1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl-s1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello \"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl-s1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl-s1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"id\":\"chatcmpl-s1\",\"choices\":[],\"usage\":{\"prompt_tokens\":21,\"completion_tokens\":9}}\n\n",
+            "data: [DONE]\n\n",
+        ]),
+        // 2. Committed on the first text delta, then the connection drops.
+        MockResponse::sse(vec![
+            "data: {\"id\":\"chatcmpl-s2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl-s2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"halfway\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl-s2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"never arrives\"}}]}\n\n",
+        ])
+        .with_chunk_delay(Duration::from_millis(10))
+        .with_abrupt_close_after(2),
+        // 3. Dead before any content: only a role-only chunk, then closed.
+        MockResponse::sse(vec![
+            "data: {\"id\":\"chatcmpl-s3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl-s3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"never seen\"}}]}\n\n",
+        ])
+        .with_chunk_delay(Duration::from_millis(10))
+        .with_abrupt_close_after(1),
+    ])
+    .await;
+    let (_key_id, llm_key) = create_endpoint_and_key(
+        &app,
+        "respstream",
+        &upstream.base_url,
+        "openai",
+        "sk-resp-stream-9999",
+        json!([{ "model_id": "gpt-5" }]),
+        None,
+    )
+    .await;
+
+    // 1. The clean stream, in the Responses event order with the usage on `completed`.
+    let streamed = app
+        .post("/v1/responses")
+        .token(&llm_key)
+        .json(json!({ "model": "respstream/gpt-5", "input": "hi", "stream": true }))
+        .await;
+    streamed.assert_ok();
+    let body = streamed.text();
+    assert!(!body.contains("[DONE]"), "the Responses stream has no [DONE]: {body}");
+    assert!(!body.contains("chat.completion"), "no chat frame leaks through: {body}");
+    let events = sse_events(&body);
+    let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "response.created",
+            "response.in_progress",
+            "response.output_item.added",
+            "response.content_part.added",
+            "response.output_text.delta",
+            "response.output_text.delta",
+            "response.output_text.done",
+            "response.content_part.done",
+            "response.output_item.done",
+            "response.completed",
+        ],
+        "got: {body}"
+    );
+    let sequence: Vec<u64> = events
+        .iter()
+        .map(|(_, data)| data["sequence_number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(sequence, (0..10).collect::<Vec<_>>(), "sequence numbers run 0..n");
+    let created = &events[0].1["response"];
+    assert_eq!(created["object"], "response");
+    assert_eq!(created["status"], "in_progress");
+    assert_eq!(created["model"], "respstream/gpt-5");
+    assert!(created["id"].as_str().is_some_and(|id| id.starts_with("resp_")));
+    assert_eq!(events[2].1["item"]["type"], "message");
+    assert_eq!(events[3].1["part"]["type"], "output_text");
+    assert_eq!(
+        (events[4].1["delta"].as_str(), events[5].1["delta"].as_str()),
+        (Some("Hello "), Some("world")),
+        "each text delta is its own event: {body}"
+    );
+    assert_eq!(events[4].1["type"], "response.output_text.delta");
+    assert_eq!(events[4].1["item_id"], events[2].1["item"]["id"]);
+    assert_eq!(
+        events[6].1["text"], "Hello world",
+        "the done event carries the whole text"
+    );
+    let completed = &events[9].1["response"];
+    assert_response_object(completed, "Hello world", "respstream/gpt-5");
+    assert_eq!(completed["id"], created["id"], "one response id through the stream");
+    assert_eq!(completed["output"][0]["id"], events[2].1["item"]["id"]);
+    assert_eq!(completed["usage"]["input_tokens"], 21, "got: {body}");
+    assert_eq!(completed["usage"]["output_tokens"], 9);
+    assert_eq!(completed["usage"]["total_tokens"], 30);
+
+    // The Endpoint was asked to stream, and Qgateway asked it for the usage.
+    let sent_json: Value = serde_json::from_str(&upstream.requests()[0].body).unwrap();
+    assert_eq!(sent_json["stream"], true);
+    assert_eq!(sent_json["stream_options"]["include_usage"], true);
+
+    // 2. Committed, then dead: the stream ends on the `error` event. No
+    // `completed` is fabricated, and no chat `[DONE]` closes it.
+    let dead = app
+        .post("/v1/responses")
+        .token(&llm_key)
+        .json(json!({ "model": "respstream/gpt-5", "input": "hi", "stream": true }))
+        .await;
+    dead.assert_ok();
+    let dead_body = dead.text();
+    assert!(dead_body.contains("halfway"), "what arrived is kept: {dead_body}");
+    let dead_events = sse_events(&dead_body);
+    let dead_names: Vec<&str> = dead_events.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        dead_names.last(),
+        Some(&"error"),
+        "the last event is the error: {dead_body}"
+    );
+    assert!(
+        !dead_names.contains(&"response.completed"),
+        "a dead upstream must not be completed: {dead_body}"
+    );
+    assert!(!dead_body.contains("[DONE]"));
+    let error = &dead_events.last().unwrap().1;
+    assert_eq!(error["type"], "error");
+    assert_eq!(error["code"], "upstream_error");
+    assert!(
+        error["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "got: {dead_body}"
+    );
+    assert!(error["param"].is_null());
+
+    // 3. Dead before any content: nothing was committed, so the failure is an
+    // HTTP error, not a stream, exactly as for the other two shapes.
+    let early = app
+        .post("/v1/responses")
+        .token(&llm_key)
+        .json(json!({ "model": "respstream/gpt-5", "input": "hi", "stream": true }))
+        .await;
+    early.assert_status(502);
+
+    // The Log's rows say the same: one clean, one partial, one error.
+    let rows = traffic(&app).await;
+    let mut stream_rows = rows_for(&rows, "respstream");
+    stream_rows.sort();
+    assert_eq!(
+        stream_rows,
+        vec![
+            (200, "ok".to_owned()),
+            (200, "partial".to_owned()),
+            (502, "error".to_owned())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn responses_shape_refuses_what_it_does_not_store_or_translate() {
+    let dir = TempDir::new().unwrap();
+    let app = build_app(&dir, Arc::new(TestOwnerSecretStore::new()));
+    app.command("migrate").await.assert_successful();
+
+    let anthropic = MockUpstream::start(vec![MockResponse::json(
+        "200 OK",
+        json!({
+            "id": "msg_resp_x",
+            "type": "message",
+            "role": "assistant",
+            "content": [{ "type": "text", "text": "never reached" }],
+            "stop_reason": "end_turn",
+            "usage": { "input_tokens": 1, "output_tokens": 1 }
+        }),
+    )])
+    .await;
+    let (_key_id, llm_key) = create_endpoint_and_key(
+        &app,
+        "respx",
+        &anthropic.base_url,
+        "anthropic",
+        "sk-ant-resp-x-0000",
+        json!([{ "model_id": "claude-sonnet-4-6" }]),
+        None,
+    )
+    .await;
+
+    let call = |body: Value| {
+        let llm_key = llm_key.clone();
+        let app = app.clone();
+        async move { app.post("/v1/responses").token(&llm_key).json(body).await }
+    };
+
+    // `previous_response_id` names what Qgateway does not do, and why.
+    let continued = call(json!({
+        "model": "respx/claude-sonnet-4-6",
+        "input": "and now?",
+        "previous_response_id": "resp_abc123"
+    }))
+    .await;
+    continued.assert_bad_request();
+    assert_eq!(
+        continued.json()["error"]["message"],
+        "previous_response_id is not supported: Qgateway does not store input items; send the full input each time."
+    );
+
+    // `input` that is neither a string nor an array of items is refused, naming `input`.
+    for input in [json!(42), json!({ "role": "user" }), json!(null)] {
+        let refused =
+            call(json!({ "model": "respx/claude-sonnet-4-6", "input": input, "max_output_tokens": 16 })).await;
+        refused.assert_bad_request();
+        let message = refused.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(message.starts_with("input:"), "got: {message}");
+        assert!(
+            message.contains("`input` must be a string or an array of input items"),
+            "got: {message}"
+        );
+    }
+    let no_input = call(json!({ "model": "respx/claude-sonnet-4-6", "max_output_tokens": 16 })).await;
+    no_input.assert_bad_request();
+    assert!(
+        no_input.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("input:")
+    );
+    let empty_input = call(json!({ "model": "respx/claude-sonnet-4-6", "input": [], "max_output_tokens": 16 })).await;
+    empty_input.assert_bad_request();
+    assert!(
+        empty_input.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("input:")
+    );
+
+    // An item this shape does not translate is refused, not dropped.
+    let unsupported_item = call(json!({
+        "model": "respx/claude-sonnet-4-6",
+        "max_output_tokens": 16,
+        "input": [{ "type": "function_call_output", "call_id": "call_1", "output": "42" }]
+    }))
+    .await;
+    unsupported_item.assert_bad_request();
+    assert!(
+        unsupported_item.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("input: input item type `function_call_output` is not supported"),
+        "got: {}",
+        unsupported_item.json()["error"]["message"]
+    );
+    let hosted_tool = call(json!({
+        "model": "respx/claude-sonnet-4-6",
+        "max_output_tokens": 16,
+        "input": "hi",
+        "tools": [{ "type": "web_search" }]
+    }))
+    .await;
+    hosted_tool.assert_bad_request();
+    assert!(
+        hosted_tool.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("tools: tool type `web_search`")
+    );
+
+    // The §9 table applies unchanged through the Responses shape, on an
+    // Anthropic Endpoint: each refusal names the field.
+    let (no_max, hot_temp, remote_image) = (
+        call(json!({ "model": "respx/claude-sonnet-4-6", "input": "hi" })).await,
+        call(json!({ "model": "respx/claude-sonnet-4-6", "input": "hi", "max_output_tokens": 16, "temperature": 1.5 }))
+            .await,
+        call(json!({
+            "model": "respx/claude-sonnet-4-6",
+            "max_output_tokens": 16,
+            "input": [{
+                "type": "message",
+                "role": "user",
+                "content": [
+                    { "type": "input_text", "text": "what is this?" },
+                    { "type": "input_image", "image_url": "https://example.com/cat.png" }
+                ]
+            }]
+        }))
+        .await,
+    );
+    no_max.assert_bad_request();
+    assert!(
+        no_max.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("max_tokens:")
+    );
+    hot_temp.assert_bad_request();
+    assert!(
+        hot_temp.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("temperature:")
+    );
+    remote_image.assert_bad_request();
+    let image_message = remote_image.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(image_message.starts_with("image_url:"), "got: {image_message}");
+    assert!(
+        image_message.contains("base64"),
+        "the client is told to inline it: {image_message}"
+    );
+
+    // None of that reached the Endpoint.
+    assert_eq!(anthropic.hit_count(), 0, "a refused request is never sent upstream");
+}
+
+#[tokio::test]
+async fn responses_shape_requires_the_key_and_the_allowlist_like_every_v1_route() {
+    let dir = TempDir::new().unwrap();
+    let app = build_app(&dir, Arc::new(TestOwnerSecretStore::new()));
+    app.command("migrate").await.assert_successful();
+
+    let upstream = MockUpstream::start(vec![
+        chat_ok("allowed", 1, 1),
+        chat_ok("allowed at a level", 1, 1),
+        chat_ok("disabled key", 1, 1),
+    ])
+    .await;
+    create_endpoint_returning_id(
+        &app,
+        "respkeys",
+        &upstream,
+        "openai",
+        json!([
+            { "model_id": "gpt-5", "levels": ["low", "high"] },
+            { "model_id": "gpt-5-mini" }
+        ]),
+    )
+    .await;
+    let (key_id, llm_key) = create_key_allowed(&app, "resp-key", &["respkeys/gpt-5"]).await;
+
+    let call = |token: Option<&str>, model: &'static str| {
+        let token = token.map(str::to_owned);
+        let app = app.clone();
+        async move {
+            let mut request = app.post("/v1/responses").json(json!({ "model": model, "input": "hi" }));
+            if let Some(token) = &token {
+                request = request.token(token);
+            }
+            request.await
+        }
+    };
+
+    // No Key, or a wrong one: 401, and never a word about the body.
+    call(None, "respkeys/gpt-5").await.assert_unauthorized();
+    call(Some("qgk_not_a_real_key_000000000000000000000"), "respkeys/gpt-5")
+        .await
+        .assert_unauthorized();
+    app.post("/v1/responses")
+        .json(json!({ "model": "respkeys/gpt-5", "input": "hi", "previous_response_id": "resp_1" }))
+        .await
+        .assert_unauthorized();
+
+    // The allowlist is checked against the Model without its Level (DESIGN.md §9).
+    call(Some(&llm_key), "respkeys/gpt-5-mini").await.assert_forbidden();
+    let allowed = call(Some(&llm_key), "respkeys/gpt-5").await;
+    allowed.assert_ok();
+    assert_response_object(&allowed.json(), "allowed", "respkeys/gpt-5");
+    let leveled = call(Some(&llm_key), "respkeys/gpt-5:high").await;
+    leveled.assert_ok();
+    assert_response_object(&leveled.json(), "allowed at a level", "respkeys/gpt-5:high");
+
+    // An Endpoint that does not exist is a 404, as everywhere.
+    call(Some(&llm_key), "nowhere/gpt-5").await.assert_not_found();
+
+    // A disabled Key is refused.
+    app.post(format!("/api/llm/keys/{key_id}/disable")).await.assert_ok();
+    call(Some(&llm_key), "respkeys/gpt-5").await.assert_unauthorized();
+
+    // Only the allowed calls were sent: two, not three.
+    assert_eq!(upstream.hit_count(), 2);
+    let last = &upstream.requests()[1];
+    let last_json: Value = serde_json::from_str(&last.body).unwrap();
+    assert_eq!(
+        last_json["model"], "gpt-5",
+        "the Level is not sent to an OpenAI Endpoint"
+    );
+}

@@ -51,7 +51,7 @@ impl SecretStore for RecordingSecretStore {
 #[derive(Default)]
 struct RecordingDeployTransport {
     calls: Mutex<Vec<(Platform, String, String)>>,
-    removed: Mutex<Vec<(Platform, String)>>,
+    removed: Mutex<Vec<(Platform, String, Option<String>)>>,
     fail_with: Mutex<Option<String>>,
 }
 
@@ -62,29 +62,43 @@ impl RecordingDeployTransport {
 }
 
 impl DeployTransport for RecordingDeployTransport {
-    fn deploy(
-        &self,
+    fn deploy<'a>(
+        &'a self,
         platform: Platform,
-        name: &str,
-        _script: &str,
-        relay_secret: &str,
-        _platform_credential: &str,
-    ) -> Result<DeployOutcome, DeployError> {
-        if let Some(msg) = self.fail_with.lock().unwrap().clone() {
-            return Err(DeployError::new(msg));
-        }
-        self.calls
-            .lock()
-            .unwrap()
-            .push((platform, name.to_owned(), relay_secret.to_owned()));
-        Ok(DeployOutcome {
-            endpoint_url: format!("https://{}.relay.example.workers.dev", name),
+        name: &'a str,
+        _script: &'a str,
+        relay_secret: &'a str,
+        _platform_credential: &'a str,
+    ) -> BoxFuture<'a, Result<DeployOutcome, DeployError>> {
+        Box::pin(async move {
+            if let Some(msg) = self.fail_with.lock().unwrap().clone() {
+                return Err(DeployError::new(msg));
+            }
+            self.calls
+                .lock()
+                .unwrap()
+                .push((platform, name.to_owned(), relay_secret.to_owned()));
+            Ok(DeployOutcome {
+                endpoint_url: format!("https://{}.relay.example.workers.dev", name),
+                platform_resource_id: (platform == Platform::Vercel).then(|| format!("dpl_{name}")),
+            })
         })
     }
 
-    fn remove(&self, platform: Platform, name: &str, _platform_credential: Option<&str>) -> Result<(), DeployError> {
-        self.removed.lock().unwrap().push((platform, name.to_owned()));
-        Ok(())
+    fn remove<'a>(
+        &'a self,
+        platform: Platform,
+        name: &'a str,
+        platform_resource_id: Option<&'a str>,
+        _platform_credential: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), DeployError>> {
+        Box::pin(async move {
+            self.removed
+                .lock()
+                .unwrap()
+                .push((platform, name.to_owned(), platform_resource_id.map(ToOwned::to_owned)));
+            Ok(())
+        })
     }
 }
 
@@ -164,6 +178,36 @@ async fn migration_creates_relays_table_and_is_idempotent() {
             .contains("relay_2026_12_15_040000_create_relays_table"),
         "re-running migrate must not re-run already-applied migration"
     );
+    assert!(
+        !second_raw
+            .error_output()
+            .contains("relay_2026_12_19_050000_add_platform_resource_id_to_relays_table"),
+        "re-running migrate must not re-run the already-applied column migration"
+    );
+
+    // The forward migration added a nullable column for the platform's own
+    // id, and it stays NULL for a Cloudflare Worker, which is removed by name.
+    let columns = app
+        .scope(async || {
+            laravel::db::query!("SELECT name, \"notnull\", type FROM pragma_table_info('relays') ORDER BY cid")
+                .select()
+                .await
+                .unwrap()
+        })
+        .await;
+    let resource_id = columns
+        .iter()
+        .find(|row| {
+            row.try_get::<String>("name")
+                .is_ok_and(|name| name == "platform_resource_id")
+        })
+        .expect("platform_resource_id column exists after migrate");
+    assert_eq!(
+        resource_id.try_get::<i64>("notnull").unwrap(),
+        0,
+        "the column is nullable"
+    );
+    assert_eq!(resource_id.try_get::<String>("type").unwrap(), "TEXT");
 }
 
 #[tokio::test]
@@ -533,6 +577,92 @@ async fn canary_secrets_never_touch_sqlite_bytes_script_or_list_responses() {
     assert_eq!(
         app.get("/api/relay").await.json()["relays"].as_array().unwrap().len(),
         0
+    );
+}
+
+/// A deploy over the seam round-trips the platform's resource id: the
+/// transport returns one for Vercel, the row stores it, the list shows it,
+/// and `remove` hands the stored id back to the transport.
+#[tokio::test]
+async fn vercel_deploy_stores_its_resource_id_and_remove_passes_it_back() {
+    let (_dir, _db_path, app, store, transport) = build_test_app();
+    run_package_migrations(&app).await;
+
+    let deployed = app
+        .post("/api/relay/deploy")
+        .json(json!({
+            "name": "vercel-edge",
+            "platform": "vercel",
+            "allowlist": ["api.example.com"],
+            "platform_credential": "vercel_tok_8642",
+            "acknowledge_terms": true
+        }))
+        .await;
+    deployed.assert_ok();
+
+    // The list carries the platform's id, and never the Credential.
+    let list = app.get("/api/relay").await;
+    list.assert_ok();
+    let list_json = list.json();
+    assert_eq!(list_json["relays"][0]["platform_resource_id"], "dpl_vercel-edge");
+    assert!(!list.text().contains("vercel_tok_8642"));
+
+    // The id is in SQLite as plain data: it names a resource, it is not a secret.
+    let stored: Option<String> = app
+        .scope(async || {
+            laravel::db::query!("SELECT platform_resource_id FROM relays WHERE name = 'vercel-edge'")
+                .select_one()
+                .await
+                .unwrap()
+                .unwrap()
+                .try_get("platform_resource_id")
+                .unwrap()
+        })
+        .await;
+    assert_eq!(stored.as_deref(), Some("dpl_vercel-edge"));
+
+    // `remove` receives the stored id from the row, and the Credential from the store.
+    app.delete("/api/relay/vercel-edge").await.assert_no_content();
+    let removed = transport.removed.lock().unwrap();
+    assert_eq!(
+        removed.as_slice(),
+        [(
+            Platform::Vercel,
+            "vercel-edge".to_owned(),
+            Some("dpl_vercel-edge".to_owned())
+        )]
+    );
+    assert!(
+        store.sealed.lock().unwrap().is_empty(),
+        "sealed secrets are forgotten after remove"
+    );
+}
+
+/// A Cloudflare Worker is removed by name, so its row keeps no resource id,
+/// and `remove` passes `None` rather than inventing one.
+#[tokio::test]
+async fn cloudflare_deploy_stores_no_resource_id_and_remove_passes_none() {
+    let (_dir, _db_path, app, _store, transport) = build_test_app();
+    run_package_migrations(&app).await;
+
+    app.post("/api/relay/deploy")
+        .json(json!({
+            "name": "cf-edge",
+            "platform": "cloudflare",
+            "allowlist": ["api.example.com"],
+            "platform_credential": "cf_tok_2468",
+            "acknowledge_terms": true
+        }))
+        .await
+        .assert_ok();
+
+    let list_json = app.get("/api/relay").await.json();
+    assert!(list_json["relays"][0]["platform_resource_id"].is_null());
+
+    app.delete("/api/relay/cf-edge").await.assert_no_content();
+    assert_eq!(
+        transport.removed.lock().unwrap().as_slice(),
+        [(Platform::Cloudflare, "cf-edge".to_owned(), None)]
     );
 }
 

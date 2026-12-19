@@ -110,7 +110,7 @@ pub async fn stop_host(data_dir: &std::path::Path, console: &mut Console) -> lar
     match process::stop(pid, &host.started) {
         Stopped::Yes => {
             console.line(format!("Qgateway (pid {pid}) is stopping."));
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             console.error("  It finishes the requests it is serving first.");
             #[cfg(windows)]
             console.error(

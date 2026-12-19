@@ -72,7 +72,7 @@ async fn stop_on_a_stale_pid_file_stops_nothing_and_says_so(app: Application) {
 /// The guard `stop` exists for. The pid file names a live process with a
 /// start time that does not match it: the pid has been given to another
 /// program since the Host ended. `stop` must leave that program alone.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[laravel::test]
 async fn stop_leaves_alone_a_process_that_merely_has_the_old_pid(app: Application) {
     // A real, live process: this one. Recorded with a start time that is

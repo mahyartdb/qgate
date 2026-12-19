@@ -56,6 +56,8 @@ pub struct RelaySummary {
     pub allowlist_json: String,
     pub secret_last4: String,
     pub platform_credential_last4: Option<String>,
+    /// The platform's own id for what was deployed, when removal needs it.
+    pub platform_resource_id: Option<String>,
     pub enabled: bool,
     pub deployed_at: String,
 }
@@ -100,6 +102,7 @@ struct RelayView {
     allowlist: Vec<String>,
     secret_last4: String,
     platform_credential_last4: Option<String>,
+    platform_resource_id: Option<String>,
     enabled: bool,
     deployed_at: String,
 }
@@ -190,7 +193,7 @@ pub mod handler {
     /// `GET /api/relay` — list all Relays (never returns raw secrets or credentials).
     pub async fn list() -> laravel::Result<Response> {
         let rows = db::query!(
-            "SELECT id, name, platform, endpoint_url, allowlist_json, secret_last4, platform_credential_last4, enabled, deployed_at FROM relays ORDER BY name ASC"
+            "SELECT id, name, platform, endpoint_url, allowlist_json, secret_last4, platform_credential_last4, platform_resource_id, enabled, deployed_at FROM relays ORDER BY name ASC"
         )
         .select_as::<RelaySummary>()
         .await?;
@@ -207,6 +210,7 @@ pub mod handler {
                     allowlist,
                     secret_last4: row.secret_last4,
                     platform_credential_last4: row.platform_credential_last4,
+                    platform_resource_id: row.platform_resource_id,
                     enabled: row.enabled,
                     deployed_at: row.deployed_at,
                 }
@@ -311,6 +315,7 @@ pub mod handler {
         let outcome = match relays
             .transport()
             .deploy(platform, &name, &script, &generated.secret, credential)
+            .await
         {
             Ok(outcome) => outcome,
             Err(DeployError { message }) => {
@@ -344,12 +349,13 @@ pub mod handler {
         let insert_hash = generated.secret_hash.clone();
         let insert_secret_last4 = generated.last4.clone();
         let insert_cred_last4 = credential_last4.clone();
+        let insert_resource_id = outcome.platform_resource_id.clone();
         let insert_enabled = true;
         let insert_deployed = deployed_at.clone();
         let insert_now = deployed_at.clone();
 
         let insert_result = db::query!(
-            "INSERT INTO relays (name, platform, endpoint_url, allowlist_json, secret_hash, secret_last4, platform_credential_last4, enabled, deployed_at, created_at, updated_at) VALUES ({insert_name}, {insert_platform}, {insert_endpoint}, {insert_allowlist}, {insert_hash}, {insert_secret_last4}, {insert_cred_last4}, {insert_enabled}, {insert_deployed}, {insert_now}, {insert_now})"
+            "INSERT INTO relays (name, platform, endpoint_url, allowlist_json, secret_hash, secret_last4, platform_credential_last4, platform_resource_id, enabled, deployed_at, created_at, updated_at) VALUES ({insert_name}, {insert_platform}, {insert_endpoint}, {insert_allowlist}, {insert_hash}, {insert_secret_last4}, {insert_cred_last4}, {insert_resource_id}, {insert_enabled}, {insert_deployed}, {insert_now}, {insert_now})"
         )
         .insert()
         .await;
@@ -436,13 +442,14 @@ pub mod handler {
     /// `DELETE /api/relay/{name}` — remove Relay from platform, forget sealed
     /// secrets, and delete the database row.
     pub async fn remove(relays: Inject<RelayService>, Params(name): Params<String>) -> laravel::Result<NoContent> {
-        let row = db::query!("SELECT name, platform FROM relays WHERE name = {name}")
+        let row = db::query!("SELECT name, platform, platform_resource_id FROM relays WHERE name = {name}")
             .select_one()
             .await?
             .ok_or_else(|| laravel::abort_with(404, format!("no Relay named `{name}` exists")))?;
 
         let stored_name: String = row.try_get("name")?;
         let platform_raw: String = row.try_get("platform")?;
+        let platform_resource_id: Option<String> = row.try_get("platform_resource_id")?;
         let platform =
             Platform::parse(&platform_raw).ok_or_else(|| laravel::Error::msg("stored Relay platform is invalid"))?;
 
@@ -454,7 +461,13 @@ pub mod handler {
 
         relays
             .transport()
-            .remove(platform, &stored_name, sealed_credential.as_deref())
+            .remove(
+                platform,
+                &stored_name,
+                platform_resource_id.as_deref(),
+                sealed_credential.as_deref(),
+            )
+            .await
             .map_err(|error| laravel::abort_with(502, error.message))?;
 
         let _ = relays.store().forget(&platform_credential_key(&stored_name)).await;
