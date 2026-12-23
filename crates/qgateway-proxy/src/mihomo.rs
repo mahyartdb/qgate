@@ -1201,6 +1201,9 @@ fn write_outbound_yaml(out: &mut String, outbound: &MihomoOutbound) {
             if !dns.is_empty() {
                 let items: Vec<String> = dns.iter().map(|d| yaml_quote(d)).collect();
                 let _ = writeln!(out, "    dns: [{}]", items.join(", "));
+                // Resolve names through the tunnel: a local resolver (or a
+                // fake-ip TUN) hands out addresses that mean nothing to the peer.
+                let _ = writeln!(out, "    remote-dns-resolve: true");
             }
             if let Some(mtu) = mtu {
                 let _ = writeln!(out, "    mtu: {mtu}");

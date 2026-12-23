@@ -635,7 +635,7 @@ async fn reconcile_mihomo_handles_missing_binary_start_restart_and_stop() {
     #[cfg(not(windows))]
     let make_fake_binary = |dir: &std::path::Path, name: &str| -> std::path::PathBuf {
         let path = dir.join(name);
-        std::fs::copy("/bin/sleep", &path).expect("copy sleep as fake mihomo binary");
+        std::fs::copy("/usr/bin/tail", &path).expect("copy tail as fake mihomo binary");
         path
     };
 
@@ -721,6 +721,52 @@ async fn reconcile_mihomo_handles_missing_binary_start_restart_and_stop() {
     })
     .await;
 
+    supervisor.stop_all().await.unwrap();
+}
+
+#[laravel::test]
+async fn server_tick_starts_enabled_mihomo_when_no_child_is_managed() {
+    let env = common::TestEnv::new();
+    let app = env.build_app();
+    let supervisor = Arc::clone(app.resolve::<qgateway_proxy::ProxyService>().await.supervisor());
+    app.command("migrate").await.assert_successful();
+
+    // Import while the binary is absent: the handler cannot start mihomo.
+    app.post("/api/proxy/import")
+        .json(json!({
+            "name": "ss-tick",
+            "kind": "proxy_url",
+            "url": "socks5h://127.0.0.1:9050",
+        }))
+        .await
+        .assert_ok();
+    assert!(!supervisor.is_running("mihomo"));
+
+    #[cfg(windows)]
+    let fake_bin = env.config_dir.join("bin").join("mihomo.exe");
+    #[cfg(not(windows))]
+    let fake_bin = env.config_dir.join("bin").join("mihomo");
+    std::fs::create_dir_all(fake_bin.parent().unwrap()).unwrap();
+    #[cfg(windows)]
+    std::fs::copy(r"C:\Windows\System32\ping.exe", &fake_bin).expect("copy ping.exe as fake mihomo binary");
+    #[cfg(not(windows))]
+    std::fs::copy("/usr/bin/tail", &fake_bin).expect("copy tail as fake mihomo binary");
+
+    // The server tick (every 2 s in the Host) starts mihomo for enabled
+    // Proxies once the binary exists and the vault is open.
+    app.tick("proxy:supervisor").await.unwrap();
+    assert!(
+        supervisor.is_running("mihomo"),
+        "a server tick must start mihomo for enabled Proxies"
+    );
+    let first_pid = supervisor.status("mihomo").unwrap().pid;
+
+    // A healthy child is left alone.
+    app.tick("proxy:supervisor").await.unwrap();
+    assert_eq!(supervisor.status("mihomo").unwrap().pid, first_pid);
+
+    app.delete("/api/proxy/ss-tick").await.assert_ok();
+    assert!(!supervisor.is_running("mihomo"));
     supervisor.stop_all().await.unwrap();
 }
 

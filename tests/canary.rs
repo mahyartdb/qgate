@@ -11,6 +11,9 @@
 use laravel::db;
 use laravel::testing::prelude::*;
 
+mod common;
+use common::owner::database_bytes;
+
 const USERNAME: &str = "admin";
 const PASSWORD: &str = "canary-open-sesame-0123456789";
 
@@ -36,12 +39,6 @@ async fn make_the_owner_with_a_vault() {
     app::vault::store(&app::vault::wrap(&app::vault::data_key(), PASSWORD.as_bytes()))
         .await
         .unwrap();
-}
-
-/// The database file, whole, as a Backup of the Data folder would carry
-/// it.
-fn database_bytes() -> Vec<u8> {
-    std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("storage/app/database.sqlite")).unwrap()
 }
 
 #[laravel::test]
@@ -85,7 +82,7 @@ async fn the_password_and_the_data_key_are_in_no_row(_app: Application) {
 
     // And the database file, whole, does not hold the Password either:
     // the bcrypt hash is of it, not it.
-    let bytes = database_bytes();
+    let bytes = database_bytes().await;
     assert!(
         !contains_bytes(&bytes, PASSWORD.as_bytes()),
         "the database file holds the Password as it was typed"
@@ -106,7 +103,7 @@ async fn the_data_key_is_not_in_the_row_or_the_database_file(_app: Application) 
         .expect("the table holds the wrapped key");
     let data_key = app::vault::open(&wrapped, PASSWORD.as_bytes()).expect("the Password opens it");
 
-    let bytes = database_bytes();
+    let bytes = database_bytes().await;
     assert!(
         !contains_bytes(&bytes, data_key.as_bytes()),
         "the database file holds the data key's bytes"

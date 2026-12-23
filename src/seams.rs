@@ -128,6 +128,10 @@ impl qgateway_proxy::SecretStore for VaultStore {
     fn is_noop(&self) -> bool {
         false
     }
+
+    fn is_open(&self) -> bool {
+        self.0.is_open()
+    }
 }
 
 // --- qgateway-relay (async seam over the application's `secrets` table) ---

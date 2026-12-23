@@ -42,6 +42,12 @@ pub trait SecretStore: Send + Sync {
     fn is_noop(&self) -> bool {
         false
     }
+
+    /// Whether sealed values can be read right now (the Host vault is open
+    /// after the Owner logs in; a locked Host cannot open Proxy credentials).
+    fn is_open(&self) -> bool {
+        !self.is_noop()
+    }
 }
 
 /// Default placeholder store before the application binds the vault.

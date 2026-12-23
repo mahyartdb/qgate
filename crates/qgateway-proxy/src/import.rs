@@ -603,8 +603,8 @@ pub fn parse_wireguard_conf(name: &str, conf: &str) -> Result<MihomoOutbound, Im
     #[derive(Default)]
     struct InterfaceSection {
         private_key: Option<String>,
-        address: Option<String>,
-        dns: Option<String>,
+        address: Vec<String>,
+        dns: Vec<String>,
         mtu: Option<String>,
     }
 
@@ -663,8 +663,8 @@ pub fn parse_wireguard_conf(name: &str, conf: &str) -> Result<MihomoOutbound, Im
         match current {
             Section::Interface => match key.to_ascii_lowercase().as_str() {
                 "privatekey" => iface.private_key = Some(value.to_owned()),
-                "address" => iface.address = Some(value.to_owned()),
-                "dns" => iface.dns = Some(value.to_owned()),
+                "address" => iface.address.push(value.to_owned()),
+                "dns" => iface.dns.push(value.to_owned()),
                 "mtu" => iface.mtu = Some(value.to_owned()),
                 "listenport" | "fwmark" | "table" | "preup" | "postup" | "predown" | "postdown" => {
                     if matches!(
@@ -706,9 +706,9 @@ pub fn parse_wireguard_conf(name: &str, conf: &str) -> Result<MihomoOutbound, Im
     let private_key = iface
         .private_key
         .ok_or_else(|| ImportError::new("WireGuard .conf missing `[Interface] PrivateKey`"))?;
-    let address_raw = iface
-        .address
-        .ok_or_else(|| ImportError::new("WireGuard .conf missing `[Interface] Address`"))?;
+    if iface.address.is_empty() {
+        return Err(ImportError::new("WireGuard .conf missing `[Interface] Address`"));
+    }
     let public_key = peer
         .public_key
         .ok_or_else(|| ImportError::new("WireGuard .conf missing `[Peer] PublicKey`"))?;
@@ -718,7 +718,13 @@ pub fn parse_wireguard_conf(name: &str, conf: &str) -> Result<MihomoOutbound, Im
 
     let mut ipv4 = None;
     let mut ipv6 = None;
-    for part in address_raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+    for part in iface
+        .address
+        .iter()
+        .flat_map(|raw| raw.split(','))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let ip_str = part.split('/').next().unwrap_or(part).trim();
         match ip_str.parse::<IpAddr>() {
             Ok(IpAddr::V4(v4)) if ipv4.is_none() => ipv4 = Some(v4.to_string()),
@@ -735,15 +741,19 @@ pub fn parse_wireguard_conf(name: &str, conf: &str) -> Result<MihomoOutbound, Im
         ipv4.ok_or_else(|| ImportError::new("WireGuard .conf `[Interface] Address` must include an IPv4 address"))?;
 
     let mut dns = Vec::new();
-    if let Some(dns_raw) = iface.dns {
-        for entry in dns_raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            if entry.parse::<IpAddr>().is_err() {
-                return Err(ImportError::new(format!(
-                    "WireGuard .conf has invalid DNS address `{entry}`"
-                )));
-            }
-            dns.push(entry.to_owned());
+    for entry in iface
+        .dns
+        .iter()
+        .flat_map(|raw| raw.split(','))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if entry.parse::<IpAddr>().is_err() {
+            return Err(ImportError::new(format!(
+                "WireGuard .conf has invalid DNS address `{entry}`"
+            )));
         }
+        dns.push(entry.to_owned());
     }
 
     let mtu = match iface.mtu {

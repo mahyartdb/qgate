@@ -68,6 +68,19 @@ pub async fn supervisor_tick(service: Inject<ProxyService>) {
     for name in &report.marked_unready {
         tracing::error!(proxy = %name, "Proxy Dependency exceeded restart cap; marked Unready");
     }
+
+    // A fresh Host (or one whose vault just opened) has no managed child
+    // yet: start mihomo for enabled Proxies once the vault can open their
+    // credentials. A crashed child is left to the backoff above, and an
+    // Unready one stays unready until a Proxy mutation reconciles it.
+    if service.supervisor().status("mihomo").is_none() && service.store().is_open() {
+        let binary = service.default_mihomo_binary_path();
+        if binary.is_file()
+            && let Err(error) = service.reconcile_mihomo(&binary).await
+        {
+            tracing::warn!(%error, "could not start mihomo for enabled Proxies");
+        }
+    }
 }
 
 /// The Proxies Capability's ServiceProvider.

@@ -409,7 +409,7 @@ async fn llm_endpoints_keys_v1_and_vault_seam_end_to_end(app: Application) {
         .await
         .assert_dont_see(&llm_key);
 
-    let db_bytes = std::fs::read("storage/app/database.sqlite").unwrap();
+    let db_bytes = database_bytes().await;
     assert!(
         !contains_bytes(&db_bytes, CANARY_CRED.as_bytes()),
         "LLM credential leaked to DB"
@@ -513,7 +513,7 @@ async fn mail_proxy_relay_and_exit_seam_end_to_end(app: Application) {
     assert_eq!(no_transport.status(), 502);
 
     // Verify canary CF credential & Relay credential never landed in SQLite plaintext!
-    let db_bytes = std::fs::read("storage/app/database.sqlite").unwrap();
+    let db_bytes = database_bytes().await;
     assert!(
         !contains_bytes(&db_bytes, CANARY_CF.as_bytes()),
         "CF credential leaked to DB"

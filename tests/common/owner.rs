@@ -48,3 +48,17 @@ pub fn console_origin() -> String {
 pub fn login_body(password: &str) -> String {
     serde_json::json!({ "username": USERNAME, "password": password }).to_string()
 }
+
+/// The SQLite file this test's borrowed database copy lives in, whole.
+///
+/// `refresh_database` gives each test a numbered copy (for example
+/// `storage/app/database_1.sqlite`) instead of the base file, so ask the
+/// connection where its file is rather than guessing a name.
+pub async fn database_bytes() -> Vec<u8> {
+    let path: Option<String> = db::query!("SELECT file FROM pragma_database_list WHERE name = 'main' LIMIT 1")
+        .scalar()
+        .await
+        .unwrap();
+    let path = path.expect("the test database has a file");
+    std::fs::read(path).expect("the test database file is readable")
+}

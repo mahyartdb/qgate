@@ -368,6 +368,28 @@ fn wireguard_and_openvpn_importers_and_two_hop_chain_validation() {
         other => panic!("unexpected outbound: {other:?}"),
     }
 
+    // wg-quick and WARP write one Address and one DNS line per family.
+    let wg_multiline = "[Interface]\n\
+         PrivateKey = wg-priv-canary-key=\n\
+         Address = 172.16.0.2/32\n\
+         Address = 2606:4700:110:80e3:95b7:f6e2:f3ec:d7e3/128\n\
+         DNS = 1.1.1.1\n\
+         DNS = 1.0.0.1\n\n\
+         [Peer]\n\
+         PublicKey = wg-peer-public-key=\n\
+         Endpoint = engage.cloudflareclient.com:2408\n\
+         AllowedIPs = 0.0.0.0/0, ::/0\n\
+         Reserved = 177, 143, 5\n";
+    let wg_multi = parse_wireguard_conf("wg-warp", wg_multiline).expect("multi-line Address and DNS parse");
+    match wg_multi {
+        MihomoOutbound::WireGuard { ip, ipv6, dns, .. } => {
+            assert_eq!(ip, "172.16.0.2");
+            assert_eq!(ipv6.as_deref(), Some("2606:4700:110:80e3:95b7:f6e2:f3ec:d7e3"));
+            assert_eq!(dns, vec!["1.1.1.1", "1.0.0.1"]);
+        }
+        other => panic!("unexpected outbound: {other:?}"),
+    }
+
     // WireGuard refuses PostUp shell hooks and bad AllowedIPs.
     let bad_wg = format!("{wg_conf}PostUp = /bin/sh -c evil\n");
     assert!(parse_wireguard_conf("wg-bad", &bad_wg).is_err());
@@ -544,6 +566,11 @@ async fn warp_identity_persists_and_never_reregisters_on_reload() {
     cfg_with_warp.add_listener("warp-main", 42010, "warp-main").unwrap();
     let path = write_config(dir.path(), "warp.yaml", &cfg_with_warp.to_yaml().unwrap()).unwrap();
     assert!(path.starts_with(dir.path()));
+    let warp_yaml = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        warp_yaml.contains("remote-dns-resolve: true"),
+        "a WireGuard outbound with DNS must resolve names through the tunnel: {warp_yaml}"
+    );
     assert_eq!(proxy_secret_key("warp-main"), "proxy.warp-main");
 
     // Without an explicit registrar bound, `over_secret_store` refuses to
