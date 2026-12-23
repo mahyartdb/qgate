@@ -745,6 +745,7 @@ fn process_exists(pid: u32) -> bool {
 }
 
 /// Environment variable that turns this test binary into the crashing Host.
+#[cfg(windows)]
 const JOB_HELPER_PID_FILE: &str = "QGATEWAY_PROXY_JOB_HELPER";
 
 /// A supervised child dies with its Host on Windows, even when the Host dies
@@ -759,7 +760,6 @@ fn supervised_child_dies_when_its_host_dies() {
     #[cfg(not(windows))]
     {
         eprintln!("skipped: Job Objects are Windows only; on Unix the process group covers this");
-        return;
     }
 
     #[cfg(windows)]
