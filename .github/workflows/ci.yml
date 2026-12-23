@@ -16,6 +16,7 @@ jobs:
     rust:
         name: Rust
         runs-on: ${{ matrix.os }}
+        needs: frontend
         strategy:
             fail-fast: false
             matrix:
@@ -27,6 +28,12 @@ jobs:
             CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
         steps:
             - uses: actions/checkout@v7
+
+            - name: Download built frontend assets
+              uses: actions/download-artifact@v4
+              with:
+                  name: public-build
+                  path: public/build
 
             # rust-toolchain.toml selects the compiler; installing anything
             # else here would build with a different rustc than the pin.
@@ -99,6 +106,12 @@ jobs:
 
             - name: Build assets
               run: npm run build
+
+            - name: Upload built assets
+              uses: actions/upload-artifact@v4
+              with:
+                  name: public-build
+                  path: public/build
 
     gates:
         name: Gates
