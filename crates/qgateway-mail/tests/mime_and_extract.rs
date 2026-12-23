@@ -255,7 +255,10 @@ fn worker_script_contains_guard_rails_and_no_secrets() {
     assert!(script.contains("export default"));
     assert!(script.contains("async email(message, env, ctx)"));
     assert!(script.contains(SECRET_HEADER));
-    assert!(script.contains("constantTimeEqual"));
+    assert!(
+        !script.contains("providedSecret") && !script.contains("message.headers.get"),
+        "an inbound email never carries the worker secret; only Qgateway checks it on ingest"
+    );
     assert!(script.contains("env.QGATEWAY_MAIL_SECRET"));
     assert!(script.contains(&MAX_MESSAGE_BYTES.to_string()));
     assert!(script.contains("const EXPECTED_DOMAIN = \"example.com\";"));

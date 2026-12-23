@@ -546,7 +546,10 @@ async fn extract_route_extracts_without_storing_and_worker_script_embeds_no_secr
     assert!(script_text.contains("export default"));
     assert!(script_text.contains("const EXPECTED_DOMAIN = \"worker.test\";"));
     assert!(script_text.contains(SECRET_HEADER));
-    assert!(script_text.contains("constantTimeEqual"));
+    assert!(
+        !script_text.contains("providedSecret") && !script_text.contains("message.headers.get"),
+        "an inbound email never carries the worker secret; only Qgateway checks it on ingest"
+    );
     assert!(script_text.contains(&MAX_MESSAGE_BYTES.to_string()));
     assert!(!script_text.contains(custom_secret));
     assert!(!script_text.contains("CANARY"));

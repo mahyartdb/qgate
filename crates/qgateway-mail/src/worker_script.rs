@@ -46,24 +46,6 @@ const SECRET_HEADER = "{SECRET_HEADER}";
 const MAX_MESSAGE_BYTES = {MAX_MESSAGE_BYTES}; // 10 MiB hard guard rail
 
 /**
- * Constant-time string comparison to avoid timing leaks on the shared secret.
- * Uses a fixed-length byte XOR loop over UTF-8 encodings.
- */
-function constantTimeEqual(a, b) {{
-  const enc = new TextEncoder();
-  const bytesA = enc.encode(a);
-  const bytesB = enc.encode(b);
-  const len = Math.max(bytesA.length, bytesB.length);
-  let diff = bytesA.length ^ bytesB.length;
-  for (let i = 0; i < len; i++) {{
-    const x = i < bytesA.length ? bytesA[i] : 0;
-    const y = i < bytesB.length ? bytesB[i] : 0;
-    diff |= x ^ y;
-  }}
-  return diff === 0;
-}}
-
-/**
  * Read the raw RFC 5322 message stream while enforcing MAX_MESSAGE_BYTES.
  */
 async function readBoundedRaw(message, maxBytes) {{
@@ -114,14 +96,11 @@ export default {{
    * @param {{ExecutionContext}} ctx
    */
   async email(message, env, ctx) {{
+    // An inbound message carries no shared secret: the secret authenticates
+    // this Worker to Qgateway's ingest route. Without it the forward would
+    // be refused, so drop quietly when the binding is missing.
     const expectedSecret = env.QGATEWAY_MAIL_SECRET || "";
-    const providedSecret =
-      (message.headers && typeof message.headers.get === "function"
-        ? message.headers.get(SECRET_HEADER)
-        : "") || "";
-
-    if (!expectedSecret || !constantTimeEqual(providedSecret, expectedSecret)) {{
-      // Reject silently without leaking secret details.
+    if (!expectedSecret) {{
       return;
     }}
 
