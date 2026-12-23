@@ -8,7 +8,7 @@ id = "home"
 title = "Home"
 crate_path = "crates/qgateway"
 surface = "Shell: login, vault, Password change, Menu, Settings, Log, Console (J8), Lifecycle, Installers"
-state = "tested-offline"
+state = "tested-live"
 milestone = true
 tests = [
     "built_pages_point_at_files_in_this_crate",
@@ -108,7 +108,7 @@ tests = [
     "browser_password_change_rewraps_vault_preserving_sealed_credentials",
     "all_capability_commands_dispatch_and_report_when_host_is_down",
 ]
-note = "Milestone one Home shell complete and tested offline + hand-run on Windows 2026-12-17: init, start, stop, restart, status, reset-password, backup (with C11 version check + pre-migration backup), doctor, deps, login + vault (Argon2id 256 MiB / 2 passes), browser Password change (re-wraps data key preserving sealed Credentials and invalidates other Sessions), Menu from shared props, Settings, Log, Console (J8), installers (install.ps1, install.sh), CI workflow, signing manifest, and third-party notices. Linux/macOS start/stop and C7 clean-machine installer runs remain manual."
+note = "Milestone one Home shell complete and tested offline + hand-run on Windows 2026-12-17: init, start, stop, restart, status, reset-password, backup (with C11 version check + pre-migration backup), doctor, deps, login + vault (Argon2id 256 MiB / 2 passes), browser Password change (re-wraps data key preserving sealed Credentials and invalidates other Sessions), Menu from shared props, Settings, Log, Console (J8), installers (install.ps1, install.sh), CI workflow, signing manifest, and third-party notices. Tests pass on windows-latest, ubuntu-latest and macos-latest (CI run 51294552476, 2026-12-23), including the Linux and macOS start/stop halves. Windows installer hand-run 2026-12-23 in a clean temp folder: asked for a folder, printed SHA-256, installed qgateway.exe with matching hash, added the folder to user PATH (new shell resolved qgateway.exe; second run said PATH already contains it). install.sh logic smoke-tested under Git Bash with a Linux uname shim (prompt, SHA-256 print, 755 install, .bashrc PATH line); clean Linux/macOS installer runs and the release download path remain manual."
 owner_commit = ""
 
 [[capability]]
@@ -141,7 +141,7 @@ id = "llm"
 title = "LLM"
 crate_path = "crates/qgateway-llm"
 surface = "/v1 chat completions + Anthropic messages, streaming, tools, C9 URL policy, SOCKS5h Exit pool"
-state = "tested-offline"
+state = "tested-live"
 milestone = true
 tests = [
     "migrations_create_all_four_tables_and_run_idempotently",
@@ -180,7 +180,7 @@ tests = [
     "responses_shape_refuses_what_it_does_not_store_or_translate",
     "responses_shape_requires_the_key_and_the_allowlist_like_every_v1_route",
 ]
-note = "Full LLM Capability built and tested offline with recorded HTTP replays and real Vault + ProxyExit seams. LLM Key required on every /v1/* call (SHA-256 constant-time, allowlist, expiry, disable); same-shape passthrough preserves thinking + signature verbatim; cross-shape implements full DESIGN.md §9 disposition table with x-qgateway-dropped; SSE commit rule, usage normalization, retention pruning tick, and Llm/Index page verified. Failover list: ordered (endpoint, model, level) triples, falls back only on 408/429/5xx/connect/TLS/timeout, only before commit, never on 400/401/403/404/422, per-Key lists win over the global list. /v1/responses: string and typed-item input, Responses events (created/delta/completed/error), tool calls as function_call items, previous_response_id refused with a clear message. Live provider calls with Owner credentials remain manual."
+note = "Full LLM Capability built and tested offline with recorded HTTP replays and real Vault + ProxyExit seams. LLM Key required on every /v1/* call (SHA-256 constant-time, allowlist, expiry, disable); same-shape passthrough preserves thinking + signature verbatim; cross-shape implements full DESIGN.md §9 disposition table with x-qgateway-dropped; SSE commit rule, usage normalization, retention pruning tick, and Llm/Index page verified. Failover list: ordered (endpoint, model, level) triples, falls back only on 408/429/5xx/connect/TLS/timeout, only before commit, never on 400/401/403/404/422, per-Key lists win over the global list. /v1/responses: string and typed-item input, Responses events (created/delta/completed/error), tool calls as function_call items, previous_response_id refused with a clear message. Tests pass on windows-latest, ubuntu-latest and macos-latest (CI run 51294552476, 2026-12-23). Live runs 2026-12-23 through two Owner Endpoints on the Owner's Polygate gateway (base http://127.0.0.1:4317/v1, model freebuff/deepseek/deepseek-v4-flash): poly-openai (shape openai) and poly-anthropic (shape anthropic) each returned 200 pong for same-shape chat/completions and messages; both cross-shape directions returned 200; /v1/responses returned 200; both SSE streams ended with [DONE] / message_stop; every call landed in llm_requests."
 owner_commit = ""
 
 [[capability]]
@@ -237,7 +237,7 @@ id = "mail"
 title = "Mailbox"
 crate_path = "crates/qgateway-mail"
 surface = "Domains, Mail Worker, Addresses, Email, MIME parsing, C10 HTML sanitization, ranked code and link extraction"
-state = "tested-offline"
+state = "tested-live"
 milestone = false
 tests = [
     "migrations_create_mail_tables_on_real_sqlite_file",
@@ -254,7 +254,7 @@ tests = [
     "canary_secrets_never_appear_in_sqlite_file_or_any_response",
     "mail_proxy_relay_and_exit_seam_end_to_end",
 ]
-note = "Complete Mailbox backend crate, migrations, MIME parser (mail-parser), C10 HTML sanitizer (ammonia, zero scripts/forms/remote images), FreeRail-ranked OTP code & verification link extractor, Cloudflare Mail Worker template, /api/mail/* routes, Mail/Index page, and Vault SecretStore seam. Live Cloudflare Email Routing deploy remains manual."
+note = "Complete Mailbox backend crate, migrations, MIME parser (mail-parser), C10 HTML sanitizer (ammonia, zero scripts/forms/remote images), FreeRail-ranked OTP code & verification link extractor, Cloudflare Mail Worker template, /api/mail/* routes, Mail/Index page, and Vault SecretStore seam. Live mailbox spike 2026-12-23 on mahyar.cc.cd (Cloudflare Email Routing + temporary Worker qgate-spike-mail + cloudflared quick tunnel to /api/mail/ingest): control, 1 MB (780,000-byte attachment, ~1.05 MB raw) and 10 MB (7,450,000-byte attachment, 10,195,113 bytes raw, under the 10 MiB guard rail) messages. Cloudflare delivered all to the Worker (analytics invocations: control CPU 1.015 ms, 1 MB 7.702 ms and 14.829 ms in two runs, 10 MB 92.351 ms, errors 0, subrequest 1); control and 1 MB stored end-to-end through Cloudflare, Worker, tunnel and ingest; a 10 MB ingest against the fixed Host (10,456,671-byte JSON body) returned 201 in 230 ms and stored the 7,450,000-byte attachment (Gmail SMTP 10 MB uploads over the local TUN link reset repeatedly). A new Email Routing rule needed ~30 s to propagate. Spike found and fixed two defects: the generated Worker compared the shared secret against an inbound email header (which no internet mail carries) and dropped every message; and /api/mail/ingest sat under the framework's 2 MB default LimitBody, refusing a 10 MB message 413 (now 24 MB on that route, raw guard rail kept)."
 owner_commit = ""
 
 [[capability]]
@@ -262,7 +262,7 @@ id = "proxy"
 title = "Proxies"
 crate_path = "crates/qgateway-proxy"
 surface = "mihomo loopback listeners (C5), pinned v1.19.25 SHA-256, share-link/WireGuard/URL importers, Subscriptions, Checks, backoff Supervisor"
-state = "tested-offline"
+state = "tested-live"
 milestone = false
 tests = [
     "nist_fips_180_4_vectors",
@@ -276,9 +276,10 @@ tests = [
     "unbound_vault_refuses_import_and_written_mihomo_config_respects_enabled_and_chains",
     "mihomo_preview_uses_stable_controller_secret_across_requests",
     "reconcile_mihomo_handles_missing_binary_start_restart_and_stop",
+    "server_tick_starts_enabled_mihomo_when_no_child_is_managed",
     "mail_proxy_relay_and_exit_seam_end_to_end",
 ]
-note = "Complete Proxies backend crate, typed loopback-only mihomo YAML (C5, ports 41000..=49999), C12 path confinement, pinned v1.19.25 SHA-256 (never releases/latest), share-link/WireGuard/URL importers, Subscriptions, Checks, crash-backoff Supervisor, Proxy->LLM ExitDialer seam, /api/proxy/* routes, and Proxy/Index page. Live mihomo download and proxy egress spike remain manual."
+note = "Complete Proxies backend crate, typed loopback-only mihomo YAML (C5, ports 41000..=49999), C12 path confinement, pinned v1.19.25 SHA-256 (never releases/latest), share-link/WireGuard/URL importers, Subscriptions, Checks, crash-backoff Supervisor, Proxy->LLM ExitDialer seam, /api/proxy/* routes, and Proxy/Index page. Live proxy spike 2026-12-23 on Windows: mihomo v1.19.25 archive verified with deps verify-checksum (sha256 33a4fbe6...), WARP WireGuard conf registered through the Cloudflare API and imported, listener bound only to 127.0.0.1:42000 with controller 127.0.0.1:41999 (mihomo /version answered v1.19.25 meta=true), generated yaml 680 bytes with no 0.0.0.0 and remote-dns-resolve true, egress through socks5h came from Cloudflare WARP (warp=on, loc NL) versus direct warp=off, first request 4226 ms, proxy check ok 1 ms, stop ended mihomo and closed the port, restart stayed off while locked and the server tick started mihomo after login. Spike found and fixed three defects: multi-line WireGuard Address/DNS lines were overwritten, WireGuard outbounds lacked remote-dns-resolve (a fake-ip local resolver broke egress), and mihomo was only started on a Proxy mutation. The download itself was done by hand: qgateway deps install is not implemented yet."
 owner_commit = ""
 
 [[capability]]

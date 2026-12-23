@@ -28,10 +28,19 @@ const OUTPUT_LIMIT: Duration = Duration::from_secs(3);
 /// finish, and must still leave no Host behind.
 const STOP_LIMIT: Duration = Duration::from_secs(20);
 
+/// A free loopback port so a test never collides with another program on this
+/// machine (the framework's own default is 8000).
+fn free_loopback_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    port
+}
+
 #[test]
 fn start_output_ends_while_the_host_runs_and_the_port_comes_from_the_env_beside_the_program() {
-    // A port the framework would never choose on its own: its default is 8000.
-    let install = Install::new("absolute", 8797);
+    let install = Install::new("absolute");
+    let port = install.port();
     let data = "data";
 
     let mut launcher = install
@@ -67,7 +76,7 @@ fn start_output_ends_while_the_host_runs_and_the_port_comes_from_the_env_beside_
          running. A script that runs `qgateway start` hangs until the Host stops."
     );
     assert!(
-        out.contains("Qgateway is running at http://127.0.0.1:8797"),
+        out.contains(&format!("Qgateway is running at http://127.0.0.1:{port}")),
         "`start` did not use the port in the program's `.env`:\n{out}"
     );
     assert!(stopped, "`stop` did not end the Host this test started:\n{err}");
@@ -77,7 +86,7 @@ fn start_output_ends_while_the_host_runs_and_the_port_comes_from_the_env_beside_
 /// stands, so `start`, `status` and `stop` all find the same one.
 #[test]
 fn the_data_folder_is_beside_the_program_from_any_folder_the_person_stands_in() {
-    let install = Install::new("anywhere", 8799);
+    let install = Install::new("anywhere");
     let stood_in = install.root.join("stood-in");
     std::fs::create_dir_all(&stood_in).unwrap();
 
@@ -133,7 +142,7 @@ fn the_data_folder_is_beside_the_program_from_any_folder_the_person_stands_in() 
 /// else.
 #[test]
 fn a_data_folder_that_is_not_a_name_beside_the_program_is_refused() {
-    let install = Install::new("elsewhere", 8801);
+    let install = Install::new("elsewhere");
     let ran_in = install.root.join("stood-in");
     std::fs::create_dir_all(&ran_in).unwrap();
 
@@ -163,7 +172,7 @@ fn a_data_folder_that_is_not_a_name_beside_the_program_is_refused() {
 /// pid in it may be the only way to find that program.
 #[test]
 fn an_address_that_answers_but_is_not_qgateway_is_not_a_host() {
-    let install = Install::new("stranger", 8803);
+    let install = Install::new("stranger");
     let data = "data";
     let data_folder = install.program_folder().join(data);
     std::fs::create_dir_all(&data_folder).unwrap();
@@ -237,12 +246,13 @@ fn read_on_its_own_thread(mut stream: impl Read + Send + 'static) -> Reader {
 /// test that made it.
 struct Install {
     root: PathBuf,
+    port: u16,
 }
 
 impl Install {
     /// A fresh install under a folder of this test's own, since tests run
-    /// side by side, on a port of its own.
-    fn new(name: &str, port: u16) -> Self {
+    /// side by side, on a free port of its own.
+    fn new(name: &str) -> Self {
         let root = std::env::temp_dir().join(format!("qgateway-launch-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("program")).unwrap();
@@ -255,8 +265,13 @@ impl Install {
         std::fs::copy(env!("CARGO_BIN_EXE_qgate"), root.join("program").join(binary_name())).unwrap();
         // The settings `qgateway init` writes. The key is a fresh one:
         // nothing here copies the real `.env`.
+        let port = free_loopback_port();
         std::fs::write(root.join("program").join(".env"), boot_env(port)).unwrap();
-        Self { root }
+        Self { root, port }
+    }
+
+    fn port(&self) -> u16 {
+        self.port
     }
 
     /// The folder the program file sits in: where `--data-dir` resolves.
