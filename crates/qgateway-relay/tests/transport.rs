@@ -676,11 +676,17 @@ async fn unreachable_platform_is_a_transport_error_not_a_panic() {
 
 #[tokio::test]
 async fn neither_secret_reaches_a_log_line() {
-    // A subscriber on every target and level, so whatever the framework's
-    // HTTP client or this crate logs is captured.
-    let captured: Arc<Mutex<Vec<String>>> = Arc::default();
-    let dispatch = tracing::Dispatch::new(CapturingSubscriber(Arc::clone(&captured)));
-    let _guard = tracing::dispatcher::set_default(&dispatch);
+    // A process-wide subscriber on every target and level, so the framework's
+    // HTTP client logs its calls and the capture does not depend on which
+    // test thread hit the callsite first.
+    static CAPTURED: std::sync::OnceLock<Arc<Mutex<Vec<String>>>> = std::sync::OnceLock::new();
+    let captured = CAPTURED.get_or_init(|| {
+        let captured: Arc<Mutex<Vec<String>>> = Arc::default();
+        let dispatch = tracing::Dispatch::new(CapturingSubscriber(Arc::clone(&captured)));
+        let _ = tracing::dispatcher::set_global_default(dispatch);
+        captured
+    });
+    captured.lock().unwrap().clear();
 
     let cf = MockApi::start(cloudflare_success_script()).await;
     let vercel = MockApi::start(vercel_success_script()).await;
