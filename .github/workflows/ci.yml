@@ -38,13 +38,16 @@ jobs:
               shell: bash
               # AGENTS.md: the CI check fails if rustc differs from the pin.
               run: |
-                  expected="rustc 1.100.1"
+                  pinned="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)"
                   actual="$(rustc --version)"
-                  echo "$actual"
-                  if [ "$actual" != "$expected" ]; then
-                      echo "::error::rustc does not match rust-toolchain.toml (expected $expected)"
-                      exit 1
-                  fi
+                  echo "pinned rustc $pinned, got: $actual"
+                  case "$actual" in
+                      "rustc $pinned "*|"rustc $pinned") ;;
+                      *)
+                          echo "::error::rustc does not match rust-toolchain.toml (expected rustc $pinned, got $actual)"
+                          exit 1
+                          ;;
+                  esac
 
             - name: Check formatting
               run: cargo fmt --all -- --check
