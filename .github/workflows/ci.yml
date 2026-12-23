@@ -126,11 +126,18 @@ jobs:
               shell: bash
               run: |
                   set -e
-                  grep -qx 'cargo tree -i laravel-rust' .github/workflows/ci.yml
-                  grep -qx 'cargo fmt --all -- --check' .github/workflows/ci.yml
-                  grep -qx 'cargo clippy --workspace --all-targets -- -D warnings' .github/workflows/ci.yml
-                  grep -qx 'cargo test --workspace' .github/workflows/ci.yml
-                  grep -qx 'npm run types:check' .github/workflows/ci.yml
-                  grep -qx 'npm run check' .github/workflows/ci.yml
-                  grep -qx 'npm run build' .github/workflows/ci.yml
-                  grep -qx 'python3 scripts/render-matrix.py --check' .github/workflows/ci.yml
+                  for gate in \
+                      'cargo tree -i laravel-rust' \
+                      'cargo fmt --all -- --check' \
+                      'cargo clippy --workspace --all-targets -- -D warnings' \
+                      'cargo test --workspace' \
+                      'npm run types:check' \
+                      'npm run check' \
+                      'npm run build' \
+                      'python3 scripts/render-matrix.py --check'
+                  do
+                      if ! grep -qF -- "$gate" .github/workflows/ci.yml; then
+                          echo "::error::CI workflow is missing gate: $gate"
+                          exit 1
+                      fi
+                  done
