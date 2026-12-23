@@ -20,6 +20,10 @@ const CANARY_WG_PUBLIC_KEY: &str = "cHVibGlja2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0
 const LIMIT: Duration = Duration::from_secs(120);
 const STOP_LIMIT: Duration = Duration::from_secs(20);
 
+/// Two tests in this binary start real Hosts; hold this while choosing a
+/// port and starting the Host so they cannot pick the same free port.
+static START_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn binary_name() -> &'static str {
     if cfg!(windows) { "qgate.exe" } else { "qgate" }
 }
@@ -214,23 +218,12 @@ impl Install {
         self.port.get()
     }
 
-    /// Use the port `init` wrote into `.env` (normally 8000) when free, or move
-    /// the temp install's `.env` to a free loopback port so `console_origin()`
-    /// inside the Host always matches the listening port.
+    /// Move the temp install's `.env` to a free loopback port so each test
+    /// gets its own listener and `console_origin()` inside the Host always
+    /// matches the port it serves.
     fn select_start_port(&self) -> u16 {
         let env_path = self.program.join(".env");
         let env_text = std::fs::read_to_string(&env_path).expect("init wrote .env");
-        let configured_port = env_text
-            .lines()
-            .find_map(|line| line.strip_prefix("SERVER_PORT="))
-            .and_then(|v| v.trim().parse::<u16>().ok())
-            .unwrap_or(8000);
-
-        if std::net::TcpListener::bind(("127.0.0.1", configured_port)).is_ok() {
-            self.port.set(configured_port);
-            return configured_port;
-        }
-
         let fallback = free_loopback_port();
         let updated = env_text
             .lines()
@@ -485,12 +478,14 @@ fn start_and_unlock(name: &str) -> (Install, String, u32, BrowserSession) {
     let setup_password = password_shown(&out);
     assert!(!setup_password.is_empty(), "init must print Setup password:\n{out}");
 
+    let _started = START_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     install.select_start_port();
     let (code, out, err) = install.run(&["start", "--data-dir", "data"]);
     assert_eq!(code, 0, "start must exit 0:\nstdout:\n{out}\nstderr:\n{err}");
     let host_pid = pid_shown(&out).unwrap_or_else(|| panic!("start must print pid:\n{out}"));
     install.host_pid.set(Some(host_pid));
     install.wait_until_ready();
+    drop(_started);
 
     // Browser-shaped login dance to unlock the Host vault (DESIGN.md §7).
     let mut session = BrowserSession::new(install.port());

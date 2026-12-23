@@ -70,8 +70,15 @@ async fn a_setting_written_by_the_page_is_read_back_fresh(app: Application) {
 #[laravel::test]
 async fn saving_a_setting_does_not_touch_the_env_file(app: Application) {
     let logged_in = a_logged_in_owner(&app).await;
-    let env = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
-    let env_before = std::fs::read_to_string(&env).expect("the repo's .env exists for the harness");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let env = root.join(".env");
+    let env_testing = root.join(".env.testing");
+    let env_before = std::fs::read(&env).ok();
+    let env_testing_before = std::fs::read(&env_testing).ok();
+    assert!(
+        env_before.is_some() || env_testing_before.is_some(),
+        "the harness reads .env or .env.testing; one must exist"
+    );
 
     app.post("/api/settings")
         .with_cookies_from(&logged_in)
@@ -82,9 +89,14 @@ async fn saving_a_setting_does_not_touch_the_env_file(app: Application) {
         .await;
 
     assert_eq!(
-        std::fs::read_to_string(&env).unwrap(),
+        std::fs::read(&env).ok(),
         env_before,
         "the boot .env is untouched by the Settings page"
+    );
+    assert_eq!(
+        std::fs::read(&env_testing).ok(),
+        env_testing_before,
+        "the boot .env.testing is untouched by the Settings page"
     );
 }
 

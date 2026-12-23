@@ -156,8 +156,8 @@ fn read_start_time(pid: u32) -> Option<String> {
         return None;
     }
     // (3) state is the first field after the name, so (22) starttime is
-    // the twentieth.
-    fields.nth(19).map(str::to_owned)
+    // the nineteenth after it.
+    fields.nth(18).map(str::to_owned)
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -184,6 +184,16 @@ mod tests {
         let second = started(std::process::id()).expect("and still is");
 
         assert_eq!(first, second, "a process's start time is stable");
+
+        // Growing the address space must not look like a different process:
+        // /proc/<pid>/stat lists vsize right after starttime.
+        let mut grown = vec![0_u8; 64 * 1024 * 1024];
+        grown[0] = 1;
+        let last = grown.len() - 1;
+        grown[last] = 2;
+        std::hint::black_box(&grown);
+        let third = started(std::process::id()).expect("this process is still running");
+        assert_eq!(first, third, "a process's start time is unchanged as its memory grows");
     }
 
     #[cfg(windows)]
