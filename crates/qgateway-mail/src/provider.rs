@@ -8,6 +8,7 @@ use laravel::container::{Inject, Registrar};
 use laravel::db;
 use laravel::errors::Status;
 use laravel::foundation::ServiceProvider;
+use laravel::http::middleware::LimitBody;
 use laravel::http::{Created, header};
 use laravel::prelude::*;
 use laravel::routing::Router;
@@ -36,7 +37,12 @@ fn routes(route: &mut Router) {
         route.post("/mail/domains", handler::save_domain);
         route.post("/mail/domains/{domain}/toggle", handler::toggle_domain);
         route.delete("/mail/domains/{domain}", handler::delete_domain);
-        route.post("/mail/ingest", handler::ingest);
+        // The Mail Worker may forward a raw message up to MAX_MESSAGE_BYTES
+        // (10 MiB); JSON escaping can enlarge it, so allow 24 MiB here and let
+        // the handler enforce the raw 10 MiB guard rail.
+        route
+            .post("/mail/ingest", handler::ingest)
+            .middleware(LimitBody::megabytes(24));
         route.get("/mail/messages", handler::messages);
         route.post("/mail/extract", handler::extract);
         route.get("/mail/worker-script", handler::worker_script);

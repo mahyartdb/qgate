@@ -443,6 +443,26 @@ async fn ingest_verifies_secret_in_constant_time_sanitizes_html_and_enforces_add
         .assert_json_count_at("emails", 1)
         .assert_json_path("emails.0.codes.0.code", "654321");
 
+    // A message larger than the framework's 2 MB default body limit must
+    // reach the handler: the Mail Worker guard rail allows up to 10 MiB raw.
+    let big_body = "A".repeat(3 * 1024 * 1024);
+    let big_raw = format!(
+        "From: sender@acme.test\r\nTo: big@inbox.test\r\nSubject: big message\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{big_body}"
+    );
+    let big = app
+        .post("/api/mail/ingest")
+        .header(SECRET_HEADER, &secret)
+        .json(json!({
+            "to": "big@inbox.test",
+            "raw_rfc5322": big_raw,
+        }))
+        .await;
+    big.assert_created();
+    assert!(
+        big.json()["text_body"].as_str().unwrap().len() >= 3 * 1024 * 1024,
+        "the 3 MB message body was stored whole"
+    );
+
     // Invalid or unknown domain address fails properly.
     app.get("/api/mail/messages?address=not-an-address")
         .await
