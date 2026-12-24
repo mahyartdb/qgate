@@ -126,7 +126,9 @@ fn send_loopback_http(
     body: Option<&str>,
 ) -> HttpResponse {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to loopback Host");
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    // A login verifies bcrypt in the debug-built Host; a slow CI runner can
+    // take many seconds, so the read timeout is generous.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
 
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
@@ -145,12 +147,14 @@ fn send_loopback_http(
     let _ = stream.flush();
 
     let mut raw = Vec::new();
-    let _ = stream.read_to_end(&mut raw);
+    let read_error = stream.read_to_end(&mut raw).err();
 
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .unwrap_or_else(|| panic!("malformed HTTP response:\n{}", String::from_utf8_lossy(&raw)));
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or_else(|| {
+        panic!(
+            "malformed HTTP response to {method} {path} on 127.0.0.1:{port} (read error: {read_error:?}):\n{}",
+            String::from_utf8_lossy(&raw)
+        )
+    });
     let head = String::from_utf8_lossy(&raw[..split]);
     let raw_body = &raw[split + 4..];
 
