@@ -37,9 +37,10 @@ jobs:
                     qgateway\ *) ;;
                     *) echo "::error::unexpected --version output: $installed"; exit 1 ;;
                   esac
-                  case "$RUNNER_OS" in
-                    macOS) rc="$HOME/.zshrc" ;;
-                    *) rc="$HOME/.bashrc" ;;
-                  esac
+                  if [ "$RUNNER_OS" = macOS ] && { [ -f "$HOME/.zshrc" ] || [ ! -f "$HOME/.bashrc" ]; }; then
+                    rc="$HOME/.zshrc"
+                  else
+                    rc="$HOME/.bashrc"
+                  fi
                   grep -qF "$target" "$rc"
                   echo "PATH entry present in $rc"
