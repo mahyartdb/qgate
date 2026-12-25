@@ -160,15 +160,18 @@ download() {
         fi
         echo "Downloading Qgateway $VERSION for $OS ($ARCH)..."
         asset_url() {
-            printf '%s\n' "$release_json" | awk -v want="$1" '
-                /"url": "https:\/\/api\.github\.com\/repos\/[^"]*\/releases\/assets\/[0-9]+"/ {
+            # The API answers minified or pretty JSON; split on commas so
+            # each field is its own record and the asset URL is remembered
+            # until the matching name field follows it.
+            printf '%s' "$release_json" | tr ',' '\n' | awk -v want="$1" '
+                /"url": *"https:\/\/api\.github\.com\/repos\/[^"]*\/releases\/assets\/[0-9]+"/ {
                     url = $0
-                    sub(/^[^:]*: *"/, "", url)
-                    sub(/",?[ \t]*$/, "", url)
+                    sub(/.*"url": *"/, "", url)
+                    sub(/".*/, "", url)
                 }
-                /"name": / {
+                /"name": *"/ {
                     name = $0
-                    sub(/.*"name": "/, "", name)
+                    sub(/.*"name": *"/, "", name)
                     sub(/".*/, "", name)
                     if (name == want) { print url; exit }
                 }
