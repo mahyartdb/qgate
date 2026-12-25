@@ -111,7 +111,7 @@ tests = [
     "extract_reads_a_zip_and_a_gzip_archive",
     "verify_bytes_sha256_matches_and_rejects",
 ]
-note = "Milestone one Home shell complete and tested offline + hand-run on Windows 2026-12-17: init, start, stop, restart, status, reset-password, backup (with C11 version check + pre-migration backup), doctor, deps, login + vault (Argon2id 256 MiB / 2 passes), browser Password change (re-wraps data key preserving sealed Credentials and invalidates other Sessions), Menu from shared props, Settings, Log, Console (J8), installers (install.ps1, install.sh), CI workflow, signing manifest, and third-party notices. Tests pass on windows-latest, ubuntu-latest and macos-latest (CI run 51294552476, 2026-12-23), including the Linux and macOS start/stop halves. Windows installer hand-run 2026-12-23 in a clean temp folder: asked for a folder, printed SHA-256, installed qgateway.exe with matching hash, added the folder to user PATH (new shell resolved qgateway.exe; second run said PATH already contains it). install.sh logic smoke-tested under Git Bash with a Linux uname shim (prompt, SHA-256 print, 755 install, .bashrc PATH line). Live 2026-12-25: deps install downloads and verifies the pinned mihomo archive into data/proxy/bin; --version prints qgateway 0.1.0; doctor --live unlocks the vault from the Owner Password or --password-stdin and checks enabled LLM Endpoints, Proxy listeners, Relay credentials and Mailbox Domains live (verified: LLM 200, Proxy 127.0.0.1:42000 ok, Cloudflare and Vercel Relay credentials 200)."
+note = "Milestone one Home shell complete and tested offline + hand-run on Windows 2026-12-17: init, start, stop, restart, status, reset-password, backup (with C11 version check + pre-migration backup), doctor, deps, login + vault (Argon2id 256 MiB / 2 passes), browser Password change (re-wraps data key preserving sealed Credentials and invalidates other Sessions), Menu from shared props, Settings, Log, Console (J8), installers (install.ps1, install.sh), CI workflow, signing manifest, and third-party notices. Tests pass on windows-latest, ubuntu-latest and macos-latest (CI run 51294552476, 2026-12-23), including the Linux and macOS start/stop halves. Windows installer hand-run 2026-12-23 in a clean temp folder: asked for a folder, printed SHA-256, installed qgateway.exe with matching hash, added the folder to user PATH (new shell resolved qgateway.exe; second run said PATH already contains it). install.sh logic smoke-tested under Git Bash with a Linux uname shim (prompt, SHA-256 print, 755 install, .bashrc PATH line). Live 2026-12-25: deps install downloads and verifies the pinned mihomo archive into data/proxy/bin; --version prints qgateway 0.1.0; doctor --live unlocks the vault from the Owner Password or --password-stdin and checks enabled LLM Endpoints, Proxy listeners, Relay credentials and Mailbox Domains live (verified: LLM 200, Proxy 127.0.0.1:42000 ok, Cloudflare and Vercel Relay credentials 200). Release v0.1.0 published 2026-12-25 (workflow run 51699057308): qgateway-x86_64-pc-windows-msvc.zip, qgateway-x86_64-unknown-linux-gnu.tar.gz, qgateway-aarch64-apple-darwin.tar.gz and SHA256SUMS.txt. Windows installer installed qgateway.exe from the release with GITHUB_TOKEN (archive checksum verified, PATH added, --version printed qgateway 0.1.0); installers workflow run 51702285998 ran install.sh on ubuntu-latest and macos-latest against the release, verified the archive checksum, installed qgateway 0.1.0 and wrote the PATH entry."
 owner_commit = ""
 
 [[capability]]
@@ -377,8 +377,12 @@ id = "home"
 title = "Home: update"
 crate_path = "crates/qgateway"
 surface = "qgateway update (C12 checksum verification before replacing binary)"
-state = "tested-offline"
+state = "tested-live"
 milestone = false
-tests = ["c12_update_verifies_checksum_before_replacing_target_binary"]
-note = "Verifies SHA-256 against checksums file before touching target binary; refuses loudly on mismatch leaving target untouched, replaces atomically on match."
+tests = [
+    "c12_update_verifies_checksum_before_replacing_target_binary",
+    "update_extracts_the_binary_from_release_archives_and_plain_files",
+    "verify_and_replace_extracts_a_verified_archive_before_replacing",
+]
+note = "Verifies SHA-256 against checksums file before touching target binary; refuses loudly on mismatch leaving target untouched, replaces atomically on match. Extracts qgateway from zip, tar.gz or plain gz release archives after verifying the archive checksum. Live 2026-12-25 against release v0.1.0: qgateway update --artifact qgateway-x86_64-pc-windows-msvc.zip --checksums SHA256SUMS.txt --target <copy> replaced a placeholder with the archive's qgateway.exe (sha256 4c95328d...) and the target printed qgateway 0.1.0; a corrupted checksum line exited 1 and left the target untouched."
 owner_commit = ""
