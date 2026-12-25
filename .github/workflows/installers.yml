@@ -1,0 +1,44 @@
+name: Installers
+
+on:
+    workflow_dispatch:
+        inputs:
+            version:
+                description: Release tag to install (for example v0.1.0)
+                required: true
+                default: v0.1.0
+
+permissions:
+    contents: read
+
+jobs:
+    unix-install:
+        name: install.sh on ${{ matrix.os }}
+        runs-on: ${{ matrix.os }}
+        strategy:
+            fail-fast: false
+            matrix:
+                os: [ubuntu-latest, macos-latest]
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Install from the release through install.sh
+              env:
+                  VERSION: ${{ inputs.version }}
+              run: |
+                  set -euo pipefail
+                  target="$RUNNER_TEMP/qgateway-bin"
+                  printf '%s\n' "$target" | ./scripts/install.sh --version "$VERSION"
+                  test -x "$target/qgateway"
+                  installed="$("$target/qgateway" --version)"
+                  echo "installed: $installed"
+                  case "$installed" in
+                    qgateway\ *) ;;
+                    *) echo "::error::unexpected --version output: $installed"; exit 1 ;;
+                  esac
+                  case "$RUNNER_OS" in
+                    macOS) rc="$HOME/.zshrc" ;;
+                    *) rc="$HOME/.bashrc" ;;
+                  esac
+                  grep -qF "$target" "$rc"
+                  echo "PATH entry present in $rc"

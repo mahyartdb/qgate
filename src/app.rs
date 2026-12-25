@@ -53,7 +53,9 @@ pub fn configure() -> ApplicationBuilder {
                 let proxy_config_dir = crate::host::data_folder("data")
                     .map(|dir| dir.join("proxy"))
                     .unwrap_or_else(|_| std::path::PathBuf::from("storage/proxy"));
-                Ok(qgateway_proxy::ProxyService::new(store).with_config_dir(proxy_config_dir))
+                Ok(qgateway_proxy::ProxyService::new(store)
+                    .with_config_dir(proxy_config_dir)
+                    .with_warp_registrar(Arc::new(qgateway_proxy::LiveWarpRegistrar::new())))
             });
             services.singleton_as(async |container| {
                 let vault = container.resolve::<crate::vault::Vault>().await?;
@@ -64,7 +66,7 @@ pub fn configure() -> ApplicationBuilder {
                 let store: Arc<dyn qgateway_relay::SecretStore> = container.resolve().await?;
                 Ok(qgateway_relay::RelayService::new(
                     store,
-                    Arc::new(qgateway_relay::DeploysNowhere),
+                    Arc::new(qgateway_relay::HttpDeployTransport::new()),
                 ))
             });
         })

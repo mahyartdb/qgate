@@ -1,0 +1,100 @@
+name: Release
+
+on:
+    push:
+        tags: ['v*']
+
+permissions:
+    contents: write
+
+concurrency:
+    group: release-${{ github.ref }}
+    cancel-in-progress: false
+
+jobs:
+    build:
+        name: Build ${{ matrix.triple }}
+        runs-on: ${{ matrix.os }}
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - os: windows-latest
+                      triple: x86_64-pc-windows-msvc
+                    - os: ubuntu-latest
+                      triple: x86_64-unknown-linux-gnu
+                    - os: macos-latest
+                      triple: aarch64-apple-darwin
+        env:
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            # Override .cargo/config.toml's shared local build-dir for clean builds.
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: dtolnay/rust-toolchain@1.100.1
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  cache-on-failure: true
+
+            - name: Build release binary
+              run: cargo build --release --bin qgate
+
+            - name: Package (Windows)
+              if: matrix.os == 'windows-latest'
+              shell: pwsh
+              run: |
+                  New-Item -ItemType Directory -Force dist | Out-Null
+                  Copy-Item target/release/qgate.exe dist/qgateway.exe
+                  Compress-Archive -Path dist/qgateway.exe -DestinationPath "dist/qgateway-${{ matrix.triple }}.zip" -Force
+                  Remove-Item dist/qgateway.exe
+
+            - name: Package (Unix)
+              if: matrix.os != 'windows-latest'
+              run: |
+                  set -eu
+                  mkdir -p dist
+                  cp target/release/qgate dist/qgateway
+                  chmod 755 dist/qgateway
+                  tar -czf "dist/qgateway-${{ matrix.triple }}.tar.gz" -C dist qgateway
+                  rm dist/qgateway
+
+            - name: Upload artifact
+              uses: actions/upload-artifact@v4
+              with:
+                  name: release-${{ matrix.triple }}
+                  path: dist/qgateway-${{ matrix.triple }}.*
+
+    release:
+        name: Publish release
+        needs: build
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: actions/download-artifact@v4
+              with:
+                  path: dist
+                  pattern: release-*
+                  merge-multiple: true
+
+            - name: Write SHA256SUMS.txt
+              run: |
+                  set -eu
+                  cd dist
+                  sha256sum qgateway-*.zip qgateway-*.tar.gz > SHA256SUMS.txt
+                  cat SHA256SUMS.txt
+
+            - name: Publish GitHub release
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  TAG: ${{ github.ref_name }}
+              run: |
+                  set -eu
+                  if gh release view "$TAG" >/dev/null 2>&1; then
+                    gh release upload "$TAG" dist/* --clobber
+                  else
+                    gh release create "$TAG" dist/* --title "Qgateway $TAG" --notes "Qgateway $TAG release archives and SHA256SUMS.txt."
+                  fi

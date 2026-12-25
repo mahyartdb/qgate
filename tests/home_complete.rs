@@ -608,6 +608,24 @@ fn deps_refuses_releases_latest_and_verifies_sha256() {
         "deps status must never reference releases/latest:\n{out}"
     );
 
+    // A binary at <data>/proxy/bin/mihomo[.exe] reads as installed: that is
+    // the path ProxyService runs and `deps install` writes.
+    let binary = install
+        .program
+        .join("data")
+        .join("proxy")
+        .join("bin")
+        .join(if cfg!(windows) { "mihomo.exe" } else { "mihomo" });
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, b"fake").unwrap();
+    let (code, out, err) = install.run(&["deps", "status", "--data-dir", "data"]);
+    assert_eq!(code, 0, "deps status must exit 0:\n{out}\n{err}");
+    assert!(
+        out.contains("installed at"),
+        "deps status must report the installed binary:\n{out}"
+    );
+    std::fs::remove_dir_all(install.program.join("data")).unwrap();
+
     // Explicit `releases/latest` URL must be refused loudly (exit 2).
     let (code, _out, err) = install.run(&[
         "deps",
@@ -654,6 +672,18 @@ fn deps_refuses_releases_latest_and_verifies_sha256() {
 // ---------------------------------------------------------------------------
 // 8. `qgateway doctor` exits 0, reports health & `--live`, leaks NO secrets
 // ---------------------------------------------------------------------------
+
+#[test]
+fn version_reports_qgateway_not_the_framework() {
+    let install = TempInstall::new("version-cmd");
+    let (code, out, err) = install.run(&["--version"]);
+    assert_eq!(code, 0, "--version must exit 0:\n{out}\n{err}");
+    assert_eq!(
+        out.trim(),
+        format!("qgateway {}", env!("CARGO_PKG_VERSION")),
+        "--version must name Qgateway and its version:\n{out}"
+    );
+}
 
 #[test]
 fn doctor_reports_health_and_never_leaks_secrets() {

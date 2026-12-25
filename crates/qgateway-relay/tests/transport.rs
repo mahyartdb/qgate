@@ -221,6 +221,8 @@ fn cloudflare_success_script() -> Vec<Scripted> {
 
 fn vercel_success_script() -> Vec<Scripted> {
     vec![
+        Scripted::json("200 OK", json!({ "id": "prj_canned123", "name": "vercel-edge" })),
+        Scripted::json("200 OK", json!({ "id": "prj_canned123", "ssoProtection": null })),
         Scripted::json(
             "201 Created",
             json!({ "created": { "key": "RELAY_SECRET" }, "failed": [] }),
@@ -342,6 +344,10 @@ async fn cloudflare_deploy_sends_bearer_multipart_secret_binding_and_reads_endpo
     assert!(body.contains(&format!(
         "Content-Type: application/javascript+module\r\n\r\n{SCRIPT}\r\n"
     )));
+    assert!(
+        body.contains("Content-Disposition: form-data; name=\"relay.js\"; filename=\"relay.js\""),
+        "the module part must be a file part with a filename: {body}"
+    );
 
     // 3. The workers.dev route is switched on, and 4. the account's
     //    subdomain is read back: the URL is derived from what the platform
@@ -541,14 +547,37 @@ async fn vercel_deploy_sets_the_secret_on_the_project_then_deploys_and_remove_de
     let transport = live_transport(&cf, &vercel, &netlify);
 
     let outcome = deploy(&transport, Platform::Vercel, "vercel-edge").await.unwrap();
-    assert_eq!(outcome.endpoint_url, "https://vercel-edge-team.vercel.app");
+    assert_eq!(outcome.endpoint_url, "https://vercel-edge-team.vercel.app/api/relay");
     assert_eq!(outcome.platform_resource_id.as_deref(), Some("dpl_canned123"));
 
     let requests = vercel.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 4);
 
-    // 1. The Relay secret is set on the project, encrypted, production only.
-    let env = &requests[0];
+    // 1. The project is created first: environment variables need a project.
+    let project = &requests[0];
+    assert_eq!(project.method, "POST");
+    assert_eq!(project.path, "/v11/projects");
+    assert_eq!(
+        project.header("authorization"),
+        Some(format!("Bearer {VERCEL_CREDENTIAL}").as_str())
+    );
+    let project_body: Value = serde_json::from_str(&project.body_text()).unwrap();
+    assert_eq!(project_body["name"], "vercel-edge");
+    assert_eq!(project_body["framework"], Value::Null);
+
+    // 2. Vercel Authentication is turned off so the Relay is publicly reachable.
+    let protection = &requests[1];
+    assert_eq!(protection.method, "PATCH");
+    assert_eq!(protection.path, "/v9/projects/vercel-edge");
+    assert_eq!(
+        protection.header("authorization"),
+        Some(format!("Bearer {VERCEL_CREDENTIAL}").as_str())
+    );
+    let protection_body: Value = serde_json::from_str(&protection.body_text()).unwrap();
+    assert_eq!(protection_body["ssoProtection"], Value::Null);
+
+    // 3. The Relay secret is set on the project, encrypted, production only.
+    let env = &requests[2];
     assert_eq!(env.method, "POST");
     assert_eq!(env.path, "/v10/projects/vercel-edge/env?upsert=true");
     assert_eq!(
@@ -560,12 +589,10 @@ async fn vercel_deploy_sets_the_secret_on_the_project_then_deploys_and_remove_de
     assert_eq!(env_body["value"], RELAY_SECRET);
     assert_eq!(env_body["type"], "encrypted");
     assert_eq!(env_body["target"], json!(["production"]));
-    // A deployment is not created against a project that does not exist yet.
-    assert!(env.path.contains("/projects/"));
 
-    // 2. The deployment carries the script as an inline Edge Function, with
+    // 4. The deployment carries the script as an inline Edge Function, with
     //    no framework, to production.
-    let deploy = &requests[1];
+    let deploy = &requests[3];
     assert_eq!(deploy.method, "POST");
     assert_eq!(deploy.path, "/v13/deployments");
     assert_eq!(
@@ -606,6 +633,42 @@ async fn vercel_deploy_sets_the_secret_on_the_project_then_deploys_and_remove_de
     );
     assert_eq!(cf.requests().len(), 0);
     assert_eq!(netlify.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn vercel_deploy_accepts_an_existing_project() {
+    let cf = MockApi::start(Vec::new()).await;
+    let vercel = MockApi::start(vec![
+        Scripted::json(
+            "409 Conflict",
+            json!({ "error": { "code": "project_already_exists", "message": "A project with that name already exists" } }),
+        ),
+        Scripted::json("200 OK", json!({ "id": "prj_canned456", "ssoProtection": null })),
+        Scripted::json(
+            "201 Created",
+            json!({ "created": { "key": "RELAY_SECRET" }, "failed": [] }),
+        ),
+        Scripted::json(
+            "200 OK",
+            json!({ "id": "dpl_canned456", "url": "vercel-edge-team.vercel.app", "readyState": "READY" }),
+        ),
+    ])
+    .await;
+    let netlify = MockApi::start(Vec::new()).await;
+    let transport = live_transport(&cf, &vercel, &netlify);
+
+    let outcome = deploy(&transport, Platform::Vercel, "vercel-edge").await.unwrap();
+    assert_eq!(outcome.endpoint_url, "https://vercel-edge-team.vercel.app/api/relay");
+    let paths: Vec<String> = vercel.requests().iter().map(|r| r.path.clone()).collect();
+    assert_eq!(
+        paths,
+        [
+            "/v11/projects",
+            "/v9/projects/vercel-edge",
+            "/v10/projects/vercel-edge/env?upsert=true",
+            "/v13/deployments"
+        ]
+    );
 }
 
 #[tokio::test]

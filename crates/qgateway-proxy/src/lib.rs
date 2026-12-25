@@ -35,8 +35,8 @@ pub use seam::{
 pub use sha256::{digests_equal, sha256, sha256_hex, verify_sha256_file};
 pub use supervisor::{ChildSpec, ProcessSnapshot, ProcessState, RestartPolicy, Supervisor, SupervisorTickReport};
 pub use warp::{
-    OfflineWarpRegistrar, RegisteredWarp, WARP_DEFAULT_IPV4, WARP_DEFAULT_IPV6, WARP_ENDPOINTS, WARP_PEER_PUBLIC_KEY,
-    WarpIdentity, WarpRegistrar, WarpStore, ensure_warp_identity, warp_identity_key,
+    LiveWarpRegistrar, OfflineWarpRegistrar, RegisteredWarp, WARP_DEFAULT_IPV4, WARP_DEFAULT_IPV6, WARP_ENDPOINTS,
+    WARP_PEER_PUBLIC_KEY, WarpFuture, WarpIdentity, WarpRegistrar, WarpStore, ensure_warp_identity, warp_identity_key,
 };
 
 laravel::db::migrations!(fn proxy_migrations = "migrations");

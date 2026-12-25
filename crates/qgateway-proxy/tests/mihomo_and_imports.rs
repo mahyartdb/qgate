@@ -11,11 +11,11 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use qgateway_proxy::{
-    CheckTarget, ChildSpec, ImportError, MIHOMO_VERSION, MihomoConfig, MihomoOutbound, OpenVpnCredentials, ProxyKind,
-    RestartPolicy, SecretStore, TcpCheckProber, WarpIdentity, WarpRegistrar, WarpStore, allocate_listen_port,
-    build_psiphon_args, check_chain_cycle, confine_config_path, current_platform_key, digests_equal,
-    generate_controller_secret, is_listener_port, is_managed_port, parse_openvpn, parse_proxy_url, parse_share_link,
-    parse_subscription_links, parse_wireguard_conf, pinned_download_url, pinned_mihomo_releases,
+    CheckTarget, ChildSpec, LiveWarpRegistrar, MIHOMO_VERSION, MihomoConfig, MihomoOutbound, OpenVpnCredentials,
+    ProxyKind, RestartPolicy, SecretStore, TcpCheckProber, WarpFuture, WarpIdentity, WarpRegistrar, WarpStore,
+    allocate_listen_port, build_psiphon_args, check_chain_cycle, confine_config_path, current_platform_key,
+    digests_equal, generate_controller_secret, is_listener_port, is_managed_port, parse_openvpn, parse_proxy_url,
+    parse_share_link, parse_subscription_links, parse_wireguard_conf, pinned_download_url, pinned_mihomo_releases,
     pinned_release_for_platform, proxy_secret_key, public_test_placeholder_config, sha256, sha256_hex,
     uses_public_placeholders, validate_psiphon_config, validate_two_hop_chain, verify_sha256_file, write_config,
     write_psiphon_config, yaml_quote,
@@ -503,23 +503,25 @@ async fn warp_identity_persists_and_never_reregisters_on_reload() {
     }
 
     impl WarpRegistrar for CountingRegistrar {
-        fn register(&self, _proxy_name: &str) -> Result<WarpIdentity, ImportError> {
-            let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-            let client_id = STANDARD.encode([10_u8, 20, n as u8]);
-            Ok(WarpIdentity {
-                device_id: format!("dev-{n}"),
-                token: format!("warp-canary-token-{n}"),
-                private_key: "warp-canary-private-key".to_owned(),
-                public_key: "warp-public-key".to_owned(),
-                peer_public_key: "peer-pub-key".to_owned(),
-                endpoint_v4: "162.159.192.1".to_owned(),
-                endpoint_v6: "2606:4700:d0::a29f:c001".to_owned(),
-                endpoint_port: 2408,
-                client_id,
-                reserved: [10, 20, n as u8],
-                ipv4: "172.16.0.2".to_owned(),
-                ipv6: "2606:4700:110::2".to_owned(),
-                registered_at: "2026-12-15T00:00:00Z".to_owned(),
+        fn register<'a>(&'a self, _proxy_name: &'a str) -> WarpFuture<'a> {
+            Box::pin(async move {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                let client_id = STANDARD.encode([10_u8, 20, n as u8]);
+                Ok(WarpIdentity {
+                    device_id: format!("dev-{n}"),
+                    token: format!("warp-canary-token-{n}"),
+                    private_key: "warp-canary-private-key".to_owned(),
+                    public_key: "warp-public-key".to_owned(),
+                    peer_public_key: "peer-pub-key".to_owned(),
+                    endpoint_v4: "162.159.192.1".to_owned(),
+                    endpoint_v6: "2606:4700:d0::a29f:c001".to_owned(),
+                    endpoint_port: 2408,
+                    client_id,
+                    reserved: [10, 20, n as u8],
+                    ipv4: "172.16.0.2".to_owned(),
+                    ipv6: "2606:4700:110::2".to_owned(),
+                    registered_at: "2026-12-15T00:00:00Z".to_owned(),
+                })
             })
         }
     }
@@ -597,6 +599,96 @@ async fn warp_identity_persists_and_never_reregisters_on_reload() {
     };
     no_reg.save("warp-prereg", &prereg).await.unwrap();
     assert_eq!(no_reg.load("warp-prereg").await.unwrap(), Some(prereg));
+}
+
+#[tokio::test]
+async fn live_warp_registrar_registers_through_the_api_and_returns_valid_keys() {
+    use std::sync::Mutex;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(String::new()));
+    let seen_bg = Arc::clone(&seen);
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end;
+        loop {
+            let n = socket.read(&mut chunk).await.unwrap_or(0);
+            if n == 0 {
+                return;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = pos + 4;
+                break;
+            }
+        }
+        let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+        let content_length = head
+            .lines()
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        while buf.len() < header_end + content_length {
+            let n = socket.read(&mut chunk).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        *seen_bg.lock().unwrap() = format!("{head}{}", String::from_utf8_lossy(&buf[header_end..]));
+        let body = r#"{"id":"dev-live-1","token":"tok-live-1","config":{"client_id":"BwgJ","peers":[{"public_key":"peer-pub-key","endpoint":{"host":"engage.cloudflareclient.com:2408","v4":"162.159.192.8:0","v6":"2606:4700:d0::a29f:c001","ports":[2408]}}],"interface":{"addresses":{"v4":"172.16.0.2","v6":"2606:4700:110::2"}}}}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = socket.write_all(reply.as_bytes()).await;
+    });
+
+    let registrar = LiveWarpRegistrar::with_base_url(&format!("http://{addr}")).unwrap();
+    let env = common::TestEnv::new();
+    let app = env.build_app();
+    let identity = app
+        .scope(async || registrar.register("warp-live").await)
+        .await
+        .expect("WARP registration succeeds");
+    assert_eq!(identity.device_id, "dev-live-1");
+    assert_eq!(identity.token, "tok-live-1");
+    assert_eq!(identity.endpoint_v4, "162.159.192.8");
+    assert_eq!(identity.endpoint_port, 2408);
+    assert_eq!(identity.reserved, [7, 8, 9]);
+    assert_eq!(identity.client_id, STANDARD.encode([7_u8, 8, 9]));
+    assert_eq!(identity.ipv4, "172.16.0.2");
+    assert_eq!(identity.peer_public_key, "peer-pub-key");
+
+    // The returned keys are a real X25519 pair.
+    let private: [u8; 32] = STANDARD.decode(&identity.private_key).unwrap().try_into().unwrap();
+    let derived = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(private));
+    assert_eq!(identity.public_key, STANDARD.encode(derived.as_bytes()));
+
+    let request = seen.lock().unwrap().clone();
+    assert!(request.starts_with("POST /reg HTTP/1.1"), "{request}");
+    assert!(
+        request.to_ascii_lowercase().contains("cf-client-version: a-6.11-2223"),
+        "{request}"
+    );
+    let body_start = request.find("\r\n\r\n").unwrap() + 4;
+    let body: serde_json::Value = serde_json::from_str(&request[body_start..]).unwrap();
+    assert_eq!(body["key"].as_str(), Some(identity.public_key.as_str()));
+    assert_eq!(body["model"].as_str(), Some("PC"));
+    assert!(body["tos"].as_str().is_some_and(|tos| !tos.is_empty()));
+
+    assert!(LiveWarpRegistrar::with_base_url("ftp://example.test").is_err());
+    assert!(LiveWarpRegistrar::with_base_url("https://user:pass@example.test").is_err());
 }
 
 #[test]

@@ -49,6 +49,11 @@ reqwest = { version = "0.13", default-features = false, features = ["socks"] }
 # Email MIME parsing and HTML sanitization for Mailbox (DESIGN.md §6, C10).
 mail-parser = "1"
 ammonia = "4"
+# Pinned mihomo archive extraction for `qgateway deps install`.
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
+# WireGuard X25519 keypair for live Cloudflare WARP registration.
+x25519-dalek = { version = "2", features = ["static_secrets"] }
 
 [dependencies]
 laravel = { workspace = true, features = ["database-sqlite"] }
@@ -78,6 +83,8 @@ semver = { workspace = true }
 tempfile = { workspace = true }
 uuid = { workspace = true }
 reqwest = { workspace = true }
+zip = { workspace = true }
+flate2 = { workspace = true }
 
 # `qgateway stop` ends or signals a Host it did not start, and reads when a
 # process began so a reused pid is never signalled by mistake. `std` has

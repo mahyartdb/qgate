@@ -45,11 +45,11 @@ function Read-InstallDir {
 }
 
 function Get-ExpectedSum {
-    # Returns the expected sha256 for qgateway.exe from SHA256SUMS.txt text.
-    param([string]$SumsText)
+    # Returns the expected sha256 for the named release asset from SHA256SUMS.txt text.
+    param([string]$SumsText, [string]$Name = 'qgateway-x86_64-pc-windows-msvc.zip')
     foreach ($line in ($SumsText -split "`r?`n")) {
         $parts = ($line.Trim() -split '\s+', 2)
-        if ($parts.Count -eq 2 -and $parts[0].Length -eq 64 -and $parts[1].Trim() -match '^qgateway\.exe$') {
+        if ($parts.Count -eq 2 -and $parts[0].Length -eq 64 -and $parts[1].Trim().TrimStart('*') -eq $Name) {
             return $parts[0].ToLower()
         }
     }
@@ -57,13 +57,13 @@ function Get-ExpectedSum {
 }
 
 function Test-Checksum {
-    param([string]$Path, [string]$SumsText)
+    param([string]$Path, [string]$SumsText, [string]$Name = 'qgateway-x86_64-pc-windows-msvc.zip')
     $actual = (Get-FileHash -Path $Path -Algorithm SHA256).Hash.ToLower()
-    Write-Host "SHA-256 of the installed binary:"
+    Write-Host "SHA-256 of ${Name}:"
     Write-Host "  $actual"
-    $expected = Get-ExpectedSum -SumsText $SumsText
+    $expected = Get-ExpectedSum -SumsText $SumsText -Name $Name
     if (-not $expected) {
-        Write-Warning "SHA256SUMS.txt names no qgateway.exe. Cannot verify the checksum. Compare the hash above with the release page by hand."
+        Write-Warning "SHA256SUMS.txt names no $Name. Cannot verify the checksum. Compare the hash above with the release page by hand."
         return $true
     }
     if ($actual -ne $expected) {
@@ -118,11 +118,13 @@ else {
             $base = "https://github.com/$Repo/releases/download/$Version"
         }
         Write-Host "Downloading Qgateway $Version for Windows (x86_64)..."
-        $zip = Join-Path $temp 'qgateway.zip'
-        Invoke-WebRequest -Headers $headers -Uri "$base/qgateway-x86_64-pc-windows-msvc.zip" -OutFile $zip
+        $zipName = 'qgateway-x86_64-pc-windows-msvc.zip'
+        $zip = Join-Path $temp $zipName
+        Invoke-WebRequest -Headers $headers -Uri "$base/$zipName" -OutFile $zip
         $sumsPath = Join-Path $temp $SumFile
         Invoke-WebRequest -Headers $headers -Uri "$base/$SumFile" -OutFile $sumsPath
         $sums = Get-Content -LiteralPath $sumsPath -Raw
+        if (-not (Test-Checksum -Path $zip -SumsText $sums -Name $zipName)) { exit 1 }
 
         Expand-Archive -LiteralPath $zip -DestinationPath $temp
         $extracted = Get-ChildItem -Path $temp -Recurse -Filter 'qgateway.exe' | Select-Object -First 1
@@ -131,7 +133,6 @@ else {
             exit 3
         }
         $BinaryPath = $extracted.FullName
-        if (-not (Test-Checksum -Path $BinaryPath -SumsText $sums)) { exit 1 }
     }
     finally {
         Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue

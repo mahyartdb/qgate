@@ -18,6 +18,7 @@ getrandom = { workspace = true }
 base64 = { workspace = true }
 url = { workspace = true }
 ipnet = { workspace = true }
+x25519-dalek = { workspace = true }
 
 # A Windows Job Object is what makes a supervised Dependency die with the
 # Host. `CreateJobObjectW` names a `SECURITY_ATTRIBUTES` and the limit

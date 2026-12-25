@@ -47,5 +47,16 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
+    if qgateway_version_requested() {
+        println!("qgateway {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+
     app::configure().run()
+}
+
+fn qgateway_version_requested() -> bool {
+    std::env::args()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version" || arg == "-V")
 }

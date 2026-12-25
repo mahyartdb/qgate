@@ -147,17 +147,18 @@ download() {
         base="https://github.com/$REPO/releases/download/$VERSION"
     fi
     echo "Downloading Qgateway $VERSION for $OS ($ARCH)..."
-    archive="$temp/qgateway-$triple.tar.gz"
-    curl -fsSL -H 'User-Agent: qgateway-installer' -o "$archive" "$base/qgateway-$triple.tar.gz" \
+    archive_name="qgateway-$triple.tar.gz"
+    archive="$temp/$archive_name"
+    curl -fsSL -H 'User-Agent: qgateway-installer' -o "$archive" "$base/$archive_name" \
         || die "download failed from $base; check the network or the release tag."
     curl -fsSL -H 'User-Agent: qgateway-installer' -o "$temp/$SUM_FILE" "$base/$SUM_FILE" \
         || die "download of $SUM_FILE failed."
 
+    verify_checksum "$archive" "$archive_name" "$temp/$SUM_FILE" || exit 1
+
     tar -xzf "$archive" -C "$temp" || die "could not unpack the archive."
     BINARY_PATH="$temp/qgateway"
     [ -f "$BINARY_PATH" ] || die "the archive contains no qgateway binary."
-
-    verify_checksum "$BINARY_PATH" qgateway "$temp/$SUM_FILE" || exit 1
 }
 
 while [ $# -gt 0 ]; do

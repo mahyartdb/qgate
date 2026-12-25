@@ -290,6 +290,10 @@ impl HttpDeployTransport {
         relay_secret: &str,
         credential: &str,
     ) -> Result<DeployOutcome, DeployError> {
+        // Environment variables are set on a project, so a new project must
+        // exist before the first env call (409 means it already exists).
+        self.ensure_vercel_project(name, credential).await?;
+
         // `POST /v13/deployments` takes no environment variables, so the
         // Relay secret is set on the project first, encrypted, for
         // production only. `upsert` covers a later deploy of the same name.
@@ -353,19 +357,27 @@ impl HttpDeployTransport {
             DeployError::new("vercel: the deployment was accepted but its answer carried no deployment id, so the Relay could not be removed later")
         })?;
 
-        // `url` is a bare host; an assigned alias is the stable production
-        // name and wins over it.
-        let host = deployed["alias"]
-            .as_array()
-            .and_then(|aliases| aliases.iter().find_map(Value::as_str))
-            .or_else(|| deployed["url"].as_str())
+        // The deployment's own `url` is ready as soon as it is built; a
+        // production alias can lag behind a deleted-and-recreated project, so
+        // it is only a fallback. The Edge Function is served under
+        // `/api/relay` (the file is `api/relay.js`), so the endpoint URL
+        // carries that path.
+        let host = deployed["url"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                deployed["alias"]
+                    .as_array()
+                    .and_then(|aliases| aliases.iter().find_map(Value::as_str))
+            })
             .filter(|value| !value.is_empty())
             .ok_or_else(|| DeployError::new("vercel: the deployment was accepted but its answer carried no URL"))?;
-        let endpoint_url = if host.contains("://") {
-            host.to_owned()
+        let base_url = if host.contains("://") {
+            host.trim_end_matches('/').to_owned()
         } else {
-            format!("https://{host}")
+            format!("https://{}", host.trim_end_matches('/'))
         };
+        let endpoint_url = format!("{base_url}/api/relay");
 
         match deployed["readyState"].as_str() {
             Some("ERROR" | "CANCELED") => {
@@ -378,6 +390,80 @@ impl HttpDeployTransport {
                 endpoint_url,
                 platform_resource_id: Some(id.to_owned()),
             }),
+        }
+    }
+
+    /// Create the Vercel project named `name`; an existing project (409) is
+    /// fine because the caller only needs it to exist before setting env.
+    async fn ensure_vercel_project(&self, name: &str, credential: &str) -> Result<(), DeployError> {
+        let body = serde_json::to_vec(&json!({ "name": name, "framework": null })).expect("JSON serializes");
+        let url = join(self.base(Platform::Vercel), "/v11/projects");
+        let host = self.base(Platform::Vercel).host_str().unwrap_or("no host").to_owned();
+        let response = self
+            .client
+            .request(Method::POST, url.as_str())
+            .header("authorization", format!("Bearer {credential}"))
+            .accept_json()
+            .body(body, "application/json")
+            .send()
+            .await
+            .map_err(|error| {
+                DeployError::new(format!("vercel: could not reach the platform API at {host}: {error}"))
+            })?;
+        let status = response.status().as_u16();
+        match status {
+            200..=299 | 409 => {}
+            401 | 403 => {
+                return Err(DeployError::new(format!(
+                    "vercel: the platform refused the Credential ({status}). Check that it is a current token allowed to deploy"
+                )));
+            }
+            300..=399 => {
+                return Err(DeployError::new(format!(
+                    "vercel: the platform API answered with a redirect ({status}), which Qgateway does not follow, so the Credential is never sent to another host"
+                )));
+            }
+            _ => {
+                return Err(DeployError::new(format!(
+                    "vercel: the platform API answered {status} {}",
+                    body_excerpt(&response.text())
+                )));
+            }
+        }
+        self.disable_vercel_sso_protection(name, credential).await
+    }
+
+    /// Turn off Vercel Authentication for the project: a Relay must answer
+    /// the public internet without a Vercel login, and the account default
+    /// protects new projects.
+    async fn disable_vercel_sso_protection(&self, name: &str, credential: &str) -> Result<(), DeployError> {
+        let body = serde_json::to_vec(&json!({ "ssoProtection": null })).expect("JSON serializes");
+        let url = join(self.base(Platform::Vercel), &format!("/v9/projects/{name}"));
+        let host = self.base(Platform::Vercel).host_str().unwrap_or("no host").to_owned();
+        let response = self
+            .client
+            .request(Method::PATCH, url.as_str())
+            .header("authorization", format!("Bearer {credential}"))
+            .accept_json()
+            .body(body, "application/json")
+            .send()
+            .await
+            .map_err(|error| {
+                DeployError::new(format!("vercel: could not reach the platform API at {host}: {error}"))
+            })?;
+        let status = response.status().as_u16();
+        match status {
+            200..=299 => Ok(()),
+            401 | 403 => Err(DeployError::new(format!(
+                "vercel: the platform refused the Credential ({status}). Check that it is a current token allowed to deploy"
+            ))),
+            300..=399 => Err(DeployError::new(format!(
+                "vercel: the platform API answered with a redirect ({status}), which Qgateway does not follow, so the Credential is never sent to another host"
+            ))),
+            _ => Err(DeployError::new(format!(
+                "vercel: the platform API answered {status} {}",
+                body_excerpt(&response.text())
+            ))),
         }
     }
 
@@ -501,21 +587,24 @@ fn platform_client(timeout: Duration) -> Client {
 /// `metadata` as its configuration part.
 fn cloudflare_multipart_body(metadata: &Value, script: &str) -> Vec<u8> {
     let mut body = Vec::new();
-    for (name, value, content_type) in [
-        (
-            "metadata",
-            serde_json::to_string(metadata).expect("JSON serializes"),
-            "application/json",
-        ),
+    let metadata_json = serde_json::to_string(metadata).expect("JSON serializes");
+    let parts: [(&str, &str, &str, Option<&str>); 2] = [
+        ("metadata", &metadata_json, "application/json", None),
         (
             CLOUDFLARE_MAIN_MODULE,
-            script.to_owned(),
+            script,
             "application/javascript+module",
+            Some(CLOUDFLARE_MAIN_MODULE),
         ),
-    ] {
+    ];
+    for (name, value, content_type, filename) in parts {
+        let disposition = match filename {
+            Some(filename) => format!("form-data; name=\"{name}\"; filename=\"{filename}\""),
+            None => format!("form-data; name=\"{name}\""),
+        };
         body.extend_from_slice(
             format!(
-                "--{CLOUDFLARE_BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\nContent-Type: {content_type}\r\n\r\n{value}\r\n"
+                "--{CLOUDFLARE_BOUNDARY}\r\nContent-Disposition: {disposition}\r\nContent-Type: {content_type}\r\n\r\n{value}\r\n"
             )
             .as_bytes(),
         );

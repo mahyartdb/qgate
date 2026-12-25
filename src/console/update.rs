@@ -97,13 +97,19 @@ pub fn verify_artifact_checksum(artifact_path: &Path, checksums_path: &Path) -> 
 /// Verify `artifact_path` against `checksums_path`, then replace `target_path`
 /// atomically via a temporary file in the target's directory + rename (C12).
 ///
-/// On any verification or I/O error before rename, `target_path` is never
-/// modified.
+/// A release archive (`.zip`, `.tar.gz`, `.tgz` or `.gz`) is verified whole and
+/// then its Qgateway binary is extracted; a plain binary is verified and used
+/// as is. On any verification or I/O error before rename, `target_path` is
+/// never modified.
 pub fn verify_and_replace(artifact_path: &Path, checksums_path: &Path, target_path: &Path) -> Result<String, String> {
     let verified_digest = verify_artifact_checksum(artifact_path, checksums_path)?;
 
     let artifact_bytes = std::fs::read(artifact_path)
         .map_err(|error| format!("cannot read artifact {}: {error}", artifact_path.display()))?;
+    let replacement = match extract_release_binary(artifact_path, &artifact_bytes)? {
+        Some(extracted) => extracted,
+        None => artifact_bytes,
+    };
 
     let parent = target_path
         .parent()
@@ -120,7 +126,7 @@ pub fn verify_and_replace(artifact_path: &Path, checksums_path: &Path, target_pa
 
     let write_res = (|| -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&staged)?;
-        file.write_all(&artifact_bytes)?;
+        file.write_all(&replacement)?;
         file.sync_all()?;
         Ok(())
     })();
@@ -145,6 +151,102 @@ pub fn verify_and_replace(artifact_path: &Path, checksums_path: &Path, target_pa
     }
 
     Ok(verified_digest)
+}
+
+/// Extract the Qgateway binary from a release archive, or `None` when the
+/// artifact is already a plain binary.
+fn extract_release_binary(artifact_path: &Path, bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let name = artifact_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if name.ends_with(".zip") {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+            .map_err(|error| format!("cannot open zip archive {}: {error}", artifact_path.display()))?;
+        let mut member = None;
+        for index in 0..zip.len() {
+            let entry = zip
+                .by_index(index)
+                .map_err(|error| format!("cannot read zip entry in {}: {error}", artifact_path.display()))?;
+            if entry.is_dir() {
+                continue;
+            }
+            let base = entry.name().rsplit(['/', '\\']).next().unwrap_or(entry.name());
+            if base.eq_ignore_ascii_case("qgateway.exe") || base.eq_ignore_ascii_case("qgateway") {
+                member = Some(index);
+                break;
+            }
+        }
+        let Some(index) = member else {
+            return Err(format!(
+                "archive {} contains no qgateway binary",
+                artifact_path.display()
+            ));
+        };
+        let mut entry = zip
+            .by_index(index)
+            .map_err(|error| format!("cannot read zip entry in {}: {error}", artifact_path.display()))?;
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut out)
+            .map_err(|error| format!("cannot extract {}: {error}", entry.name()))?;
+        if out.is_empty() {
+            return Err(format!(
+                "archive {} contains an empty qgateway binary",
+                artifact_path.display()
+            ));
+        }
+        Ok(Some(out))
+    } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        let mut decoder = flate2::read::GzDecoder::new(std::io::Cursor::new(bytes));
+        let mut tar = Vec::new();
+        std::io::Read::read_to_end(&mut decoder, &mut tar)
+            .map_err(|error| format!("cannot decompress {}: {error}", artifact_path.display()))?;
+        extract_from_tar(&tar)
+            .map(Some)
+            .ok_or_else(|| format!("archive {} contains no qgateway binary", artifact_path.display()))
+    } else if name.ends_with(".gz") {
+        let mut decoder = flate2::read::GzDecoder::new(std::io::Cursor::new(bytes));
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut decoder, &mut out)
+            .map_err(|error| format!("cannot decompress {}: {error}", artifact_path.display()))?;
+        if out.is_empty() {
+            return Err(format!("archive {} decompressed to no binary", artifact_path.display()));
+        }
+        Ok(Some(out))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Find the `qgateway`/`qgateway.exe` member in an uncompressed tar image.
+fn extract_from_tar(tar: &[u8]) -> Option<Vec<u8>> {
+    let mut offset = 0_usize;
+    while offset + 512 <= tar.len() {
+        let header = &tar[offset..offset + 512];
+        if header.iter().all(|&byte| byte == 0) {
+            break;
+        }
+        let name_end = header[..100].iter().position(|&b| b == 0).unwrap_or(100);
+        let name = String::from_utf8_lossy(&header[..name_end]);
+        let base = name.rsplit('/').next().unwrap_or(&name);
+        let size_text = String::from_utf8_lossy(&header[124..136]);
+        let size_text = size_text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+        let size = usize::from_str_radix(size_text, 8).ok()?;
+        let typeflag = header[156];
+        let data_start = offset + 512;
+        let data_end = data_start.checked_add(size)?;
+        if data_end > tar.len() {
+            return None;
+        }
+        if (typeflag == b'0' || typeflag == 0) && (base == "qgateway" || base.eq_ignore_ascii_case("qgateway.exe")) {
+            let data = tar[data_start..data_end].to_vec();
+            return (!data.is_empty()).then_some(data);
+        }
+        let blocks = size.div_ceil(512);
+        offset = data_start.checked_add(blocks * 512)?;
+    }
+    None
 }
 
 #[cfg(not(windows))]
@@ -203,10 +305,12 @@ pub async fn update(
     let target_path = target.as_deref().map(PathBuf::from).unwrap_or_else(|| current.clone());
 
     // Refuse to overwrite a live Host binary while its Host is running.
-    let default_install = target.is_none()
-        || program_folder()
-            .map(|dir| dir.join(if cfg!(windows) { "qgate.exe" } else { "qgate" }) == target_path)
-            .unwrap_or(false);
+    let target_in_program = program_folder().ok().is_some_and(|dir| {
+        target_path
+            .file_name()
+            .is_some_and(|name| dir.join(name) == target_path)
+    });
+    let default_install = target.is_none() || target_in_program;
     if default_install
         && let Ok(program) = program_folder()
         && let Ok(data) = crate::host::data_folder("data")
@@ -232,5 +336,91 @@ pub async fn update(
             console.error(format!("qgateway update: {error}"));
             Ok(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tar_entry(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut header = vec![0_u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000755\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        let size = format!("{:011o}\0", data.len());
+        header[124..136].copy_from_slice(size.as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        for byte in &mut header[148..156] {
+            *byte = b' ';
+        }
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        let mut out = header;
+        out.extend_from_slice(data);
+        let pad = (512 - (data.len() % 512)) % 512;
+        out.extend(std::iter::repeat_n(0_u8, pad));
+        out
+    }
+
+    #[test]
+    fn update_extracts_the_binary_from_release_archives_and_plain_files() {
+        // Zip: qgateway.exe inside.
+        let mut zip_bytes = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut zip_bytes);
+            writer
+                .start_file("qgateway.exe", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"zip-qgateway-binary").unwrap();
+            writer.finish().unwrap();
+        }
+        let zip_artifact = Path::new("qgateway-x86_64-pc-windows-msvc.zip");
+        assert_eq!(
+            extract_release_binary(zip_artifact, zip_bytes.get_ref()).unwrap(),
+            Some(b"zip-qgateway-binary".to_vec())
+        );
+
+        // tar.gz: qgateway inside.
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder
+            .write_all(&tar_entry("qgateway", b"tar-qgateway-binary"))
+            .unwrap();
+        encoder.write_all(&[0_u8; 1024]).unwrap();
+        let tar_gz = encoder.finish().unwrap();
+        let tar_artifact = Path::new("qgateway-x86_64-unknown-linux-gnu.tar.gz");
+        assert_eq!(
+            extract_release_binary(tar_artifact, &tar_gz).unwrap(),
+            Some(b"tar-qgateway-binary".to_vec())
+        );
+
+        // Plain binary: no extraction.
+        assert_eq!(extract_release_binary(Path::new("qgateway"), b"plain").unwrap(), None);
+    }
+
+    #[test]
+    fn verify_and_replace_extracts_a_verified_archive_before_replacing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut zip_bytes = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut zip_bytes);
+            writer
+                .start_file("qgateway.exe", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"new-binary-from-archive").unwrap();
+            writer.finish().unwrap();
+        }
+        let artifact = dir.path().join("qgateway-x86_64-pc-windows-msvc.zip");
+        std::fs::write(&artifact, zip_bytes.get_ref()).unwrap();
+        let checksums = dir.path().join("SHA256SUMS.txt");
+        let digest = sha256_hex(zip_bytes.get_ref());
+        std::fs::write(&checksums, format!("{digest}  qgateway-x86_64-pc-windows-msvc.zip\n")).unwrap();
+        let target = dir.path().join("qgateway.exe");
+        std::fs::write(&target, b"old-binary").unwrap();
+
+        let verified = verify_and_replace(&artifact, &checksums, &target).unwrap();
+        assert_eq!(verified, digest);
+        assert_eq!(std::fs::read(&target).unwrap(), b"new-binary-from-archive");
     }
 }

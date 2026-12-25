@@ -666,16 +666,17 @@ fn capability_commands_parity_and_canary_against_running_host() {
         "C2 parity: mail:messages Command and Interface must return identical top-level JSON keys"
     );
 
-    // 4g. `relay:deploy` (no deploy transport bound -> honest 502 -> CLI exit 1).
+    // 4g. `relay:deploy` with the real transport bound and Netlify chosen:
+    // the transport refuses honestly before any network call (502 -> CLI exit 1).
     // `call_host` reports non-2xx HTTP status on stderr without echoing the body,
     // so verify the CLI exit code + 502 diagnostic + zero Credential leak here,
-    // and verify the 502 body naming the missing transport over the Interface.
+    // and verify the 502 body naming the Netlify refusal over the Interface.
     let (relay_deploy_code, relay_deploy_out, relay_deploy_err) = install.run(&[
         "relay:deploy",
         "--name",
         "parity-relay",
         "--platform",
-        "cloudflare",
+        "netlify",
         "--allowlist",
         "api.example.com",
         "--credential",
@@ -686,7 +687,7 @@ fn capability_commands_parity_and_canary_against_running_host() {
     ]);
     assert!(
         relay_deploy_code == 1 || relay_deploy_code == 2,
-        "relay:deploy without bound transport must exit 1 or 2, got {relay_deploy_code}:\n\
+        "relay:deploy with Netlify refused must exit 1 or 2, got {relay_deploy_code}:\n\
          stdout:\n{relay_deploy_out}\nstderr:\n{relay_deploy_err}"
     );
     assert!(
@@ -702,7 +703,7 @@ fn capability_commands_parity_and_canary_against_running_host() {
         "/api/relay/deploy",
         &json!({
             "name": "parity-relay",
-            "platform": "cloudflare",
+            "platform": "netlify",
             "allowlist": ["api.example.com"],
             "platform_credential": CANARY_RELAY_CRED,
             "endpoint_url": null,
@@ -711,12 +712,12 @@ fn capability_commands_parity_and_canary_against_running_host() {
     );
     assert_eq!(
         relay_api.status, 502,
-        "Interface POST /api/relay/deploy without bound transport must return 502:\n{}",
+        "Interface POST /api/relay/deploy with Netlify refused must return 502:\n{}",
         relay_api.body
     );
     assert!(
-        relay_api.body.to_ascii_lowercase().contains("transport"),
-        "Interface 502 response must clearly name the missing deploy transport:\n{}",
+        relay_api.body.to_ascii_lowercase().contains("netlify"),
+        "Interface 502 response must clearly name the Netlify refusal:\n{}",
         relay_api.body
     );
     assert!(

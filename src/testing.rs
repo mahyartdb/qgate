@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 
@@ -8,6 +10,18 @@ pub fn create() -> Application {
 
 pub fn configure() -> ApplicationBuilder {
     crate::configure()
+        // Offline tests never deploy to a hosting platform: the real Host
+        // binds HttpDeployTransport, tests bind the honest refusal.
+        .with_services(|services| {
+            services.singleton(async |container| {
+                let vault = container.resolve::<crate::vault::Vault>().await?;
+                let store: Arc<dyn qgateway_relay::SecretStore> = Arc::new(crate::seams::VaultStore::new(vault));
+                Ok(qgateway_relay::RelayService::new(
+                    store,
+                    Arc::new(qgateway_relay::DeploysNowhere),
+                ))
+            });
+        })
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
             ("APP_ENV", "testing"),
