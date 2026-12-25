@@ -9,8 +9,12 @@
 #   ./install.sh                          # asks for the install folder,
 #                                         # downloads the latest release
 #   ./install.sh --binary-path ./qgateway # installs a local build, no download
-#   ./install.sh --version 0.1.0          # downloads that release tag
+#   ./install.sh --version v0.1.0         # downloads that release tag
 #   ./install.sh --install-dir ~/bin
+#   ./install.sh --token "$GITHUB_TOKEN"  # a private repository's release
+#
+# A private repository's release assets need a GitHub token with read access,
+# passed through --token or the GITHUB_TOKEN environment variable.
 #
 # The binary is unsigned. On macOS, Gatekeeper may refuse a downloaded
 # binary; verify the checksum, then clear the quarantine:
@@ -26,6 +30,7 @@ ARCH=""
 BINARY_PATH=""
 VERSION=""
 INSTALL_DIR=""
+TOKEN="${GITHUB_TOKEN:-}"
 
 die() {
     echo "install.sh: $1" >&2
@@ -33,7 +38,7 @@ die() {
 }
 
 usage() {
-    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
 }
 
@@ -136,25 +141,66 @@ download() {
     mkdir -p "$temp"
     trap 'rm -rf "$temp"' EXIT INT TERM
 
-    if [ -n "$VERSION" ]; then
-        base="https://github.com/$REPO/releases/download/$VERSION"
-    else
-        # Latest release tag through the GitHub API.
-        tag=$(curl -fsSL -H 'User-Agent: qgateway-installer' "https://api.github.com/repos/$REPO/releases/latest" \
-            | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
-        [ -n "$tag" ] || die "could not find the latest release tag; pass --version <tag>."
-        VERSION="$tag"
-        base="https://github.com/$REPO/releases/download/$VERSION"
-    fi
-    echo "Downloading Qgateway $VERSION for $OS ($ARCH)..."
     archive_name="qgateway-$triple.tar.gz"
     archive="$temp/$archive_name"
-    curl -fsSL -H 'User-Agent: qgateway-installer' -o "$archive" "$base/$archive_name" \
-        || die "download failed from $base; check the network or the release tag."
-    curl -fsSL -H 'User-Agent: qgateway-installer' -o "$temp/$SUM_FILE" "$base/$SUM_FILE" \
-        || die "download of $SUM_FILE failed."
+    sums_path="$temp/$SUM_FILE"
 
-    verify_checksum "$archive" "$archive_name" "$temp/$SUM_FILE" || exit 1
+    if [ -n "$TOKEN" ]; then
+        # A private repository serves release assets only through the API.
+        api="https://api.github.com/repos/$REPO/releases"
+        auth="Authorization: Bearer $TOKEN"
+        if [ -n "$VERSION" ]; then
+            release_json=$(curl -fsSL -H 'User-Agent: qgateway-installer' -H "$auth" "$api/tags/$VERSION") \
+                || die "could not read release $VERSION; check the tag and the token."
+        else
+            release_json=$(curl -fsSL -H 'User-Agent: qgateway-installer' -H "$auth" "$api/latest") \
+                || die "could not read the latest release; check the network or pass --version <tag>."
+            VERSION=$(printf '%s\n' "$release_json" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+            [ -n "$VERSION" ] || die "could not find the latest release tag; pass --version <tag>."
+        fi
+        echo "Downloading Qgateway $VERSION for $OS ($ARCH)..."
+        asset_url() {
+            printf '%s\n' "$release_json" | awk -v want="$1" '
+                /"url": "https:\/\/api\.github\.com\/repos\/[^"]*\/releases\/assets\/[0-9]+"/ {
+                    url = $0
+                    sub(/^[^:]*: *"/, "", url)
+                    sub(/",?[ \t]*$/, "", url)
+                }
+                /"name": / {
+                    name = $0
+                    sub(/.*"name": "/, "", name)
+                    sub(/".*/, "", name)
+                    if (name == want) { print url; exit }
+                }
+            '
+        }
+        for pair in "$archive_name:$archive" "$SUM_FILE:$sums_path"; do
+            name=${pair%%:*}
+            dest=${pair#*:}
+            url=$(asset_url "$name")
+            [ -n "$url" ] || die "release $VERSION has no $name asset."
+            curl -fsSL -H 'User-Agent: qgateway-installer' -H "$auth" -H 'Accept: application/octet-stream' -o "$dest" "$url" \
+                || die "download of $name failed."
+        done
+    else
+        if [ -n "$VERSION" ]; then
+            base="https://github.com/$REPO/releases/download/$VERSION"
+        else
+            # Latest release tag through the GitHub API.
+            tag=$(curl -fsSL -H 'User-Agent: qgateway-installer' "https://api.github.com/repos/$REPO/releases/latest" \
+                | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+            [ -n "$tag" ] || die "could not find the latest release tag; pass --version <tag>."
+            VERSION="$tag"
+            base="https://github.com/$REPO/releases/download/$VERSION"
+        fi
+        echo "Downloading Qgateway $VERSION for $OS ($ARCH)..."
+        curl -fsSL -H 'User-Agent: qgateway-installer' -o "$archive" "$base/$archive_name" \
+            || die "download failed from $base; check the network or the release tag."
+        curl -fsSL -H 'User-Agent: qgateway-installer' -o "$sums_path" "$base/$SUM_FILE" \
+            || die "download of $SUM_FILE failed."
+    fi
+
+    verify_checksum "$archive" "$archive_name" "$sums_path" || exit 1
 
     tar -xzf "$archive" -C "$temp" || die "could not unpack the archive."
     BINARY_PATH="$temp/qgateway"
@@ -172,6 +218,9 @@ while [ $# -gt 0 ]; do
         --install-dir)
             [ $# -ge 2 ] || die "--install-dir needs a value"
             INSTALL_DIR="$2"; shift 2 ;;
+        --token)
+            [ $# -ge 2 ] || die "--token needs a value"
+            TOKEN="$2"; shift 2 ;;
         --help|-h) usage ;;
         *) die "unknown option '$1'. Try --help." ;;
     esac

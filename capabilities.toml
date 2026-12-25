@@ -107,8 +107,11 @@ tests = [
     "all_capability_pages_enforce_auth_lock_and_render_for_owner",
     "browser_password_change_rewraps_vault_preserving_sealed_credentials",
     "all_capability_commands_dispatch_and_report_when_host_is_down",
+    "version_reports_qgateway_not_the_framework",
+    "extract_reads_a_zip_and_a_gzip_archive",
+    "verify_bytes_sha256_matches_and_rejects",
 ]
-note = "Milestone one Home shell complete and tested offline + hand-run on Windows 2026-12-17: init, start, stop, restart, status, reset-password, backup (with C11 version check + pre-migration backup), doctor, deps, login + vault (Argon2id 256 MiB / 2 passes), browser Password change (re-wraps data key preserving sealed Credentials and invalidates other Sessions), Menu from shared props, Settings, Log, Console (J8), installers (install.ps1, install.sh), CI workflow, signing manifest, and third-party notices. Tests pass on windows-latest, ubuntu-latest and macos-latest (CI run 51294552476, 2026-12-23), including the Linux and macOS start/stop halves. Windows installer hand-run 2026-12-23 in a clean temp folder: asked for a folder, printed SHA-256, installed qgateway.exe with matching hash, added the folder to user PATH (new shell resolved qgateway.exe; second run said PATH already contains it). install.sh logic smoke-tested under Git Bash with a Linux uname shim (prompt, SHA-256 print, 755 install, .bashrc PATH line); clean Linux/macOS installer runs and the release download path remain manual."
+note = "Milestone one Home shell complete and tested offline + hand-run on Windows 2026-12-17: init, start, stop, restart, status, reset-password, backup (with C11 version check + pre-migration backup), doctor, deps, login + vault (Argon2id 256 MiB / 2 passes), browser Password change (re-wraps data key preserving sealed Credentials and invalidates other Sessions), Menu from shared props, Settings, Log, Console (J8), installers (install.ps1, install.sh), CI workflow, signing manifest, and third-party notices. Tests pass on windows-latest, ubuntu-latest and macos-latest (CI run 51294552476, 2026-12-23), including the Linux and macOS start/stop halves. Windows installer hand-run 2026-12-23 in a clean temp folder: asked for a folder, printed SHA-256, installed qgateway.exe with matching hash, added the folder to user PATH (new shell resolved qgateway.exe; second run said PATH already contains it). install.sh logic smoke-tested under Git Bash with a Linux uname shim (prompt, SHA-256 print, 755 install, .bashrc PATH line). Live 2026-12-25: deps install downloads and verifies the pinned mihomo archive into data/proxy/bin; --version prints qgateway 0.1.0; doctor --live unlocks the vault from the Owner Password or --password-stdin and checks enabled LLM Endpoints, Proxy listeners, Relay credentials and Mailbox Domains live (verified: LLM 200, Proxy 127.0.0.1:42000 ok, Cloudflare and Vercel Relay credentials 200)."
 owner_commit = ""
 
 [[capability]]
@@ -279,7 +282,7 @@ tests = [
     "server_tick_starts_enabled_mihomo_when_no_child_is_managed",
     "mail_proxy_relay_and_exit_seam_end_to_end",
 ]
-note = "Complete Proxies backend crate, typed loopback-only mihomo YAML (C5, ports 41000..=49999), C12 path confinement, pinned v1.19.25 SHA-256 (never releases/latest), share-link/WireGuard/URL importers, Subscriptions, Checks, crash-backoff Supervisor, Proxy->LLM ExitDialer seam, /api/proxy/* routes, and Proxy/Index page. Live proxy spike 2026-12-23 on Windows: mihomo v1.19.25 archive verified with deps verify-checksum (sha256 33a4fbe6...), WARP WireGuard conf registered through the Cloudflare API and imported, listener bound only to 127.0.0.1:42000 with controller 127.0.0.1:41999 (mihomo /version answered v1.19.25 meta=true), generated yaml 680 bytes with no 0.0.0.0 and remote-dns-resolve true, egress through socks5h came from Cloudflare WARP (warp=on, loc NL) versus direct warp=off, first request 4226 ms, proxy check ok 1 ms, stop ended mihomo and closed the port, restart stayed off while locked and the server tick started mihomo after login. Spike found and fixed three defects: multi-line WireGuard Address/DNS lines were overwritten, WireGuard outbounds lacked remote-dns-resolve (a fake-ip local resolver broke egress), and mihomo was only started on a Proxy mutation. The download itself was done by hand: qgateway deps install is not implemented yet."
+note = "Complete Proxies backend crate, typed loopback-only mihomo YAML (C5, ports 41000..=49999), C12 path confinement, pinned v1.19.25 SHA-256 (never releases/latest), share-link/WireGuard/URL importers, Subscriptions, Checks, crash-backoff Supervisor, Proxy->LLM ExitDialer seam, /api/proxy/* routes, and Proxy/Index page. Live proxy spike 2026-12-23 on Windows: mihomo v1.19.25 archive verified with deps verify-checksum (sha256 33a4fbe6...), WARP WireGuard conf registered through the Cloudflare API and imported, listener bound only to 127.0.0.1:42000 with controller 127.0.0.1:41999 (mihomo /version answered v1.19.25 meta=true), generated yaml 680 bytes with no 0.0.0.0 and remote-dns-resolve true, egress through socks5h came from Cloudflare WARP (warp=on, loc NL) versus direct warp=off, first request 4226 ms, proxy check ok 1 ms, stop ended mihomo and closed the port, restart stayed off while locked and the server tick started mihomo after login. Spike found and fixed three defects: multi-line WireGuard Address/DNS lines were overwritten, WireGuard outbounds lacked remote-dns-resolve (a fake-ip local resolver broke egress), and mihomo was only started on a Proxy mutation. Live 2026-12-25: qgateway deps install downloaded the pinned mihomo zip, verified sha256 33a4fbe6..., and wrote data/proxy/bin/mihomo.exe (46,159,872 bytes); deps status and doctor report it installed. Live WARP import through LiveWarpRegistrar egressed warp=on (ip 104.28.251.139, NL) in 1465 ms."
 owner_commit = ""
 
 [[capability]]
@@ -298,10 +301,13 @@ id = "proxy"
 title = "Proxies: WARP"
 crate_path = "crates/qgateway-proxy"
 surface = "WireGuard to Cloudflare WARP endpoints with sealed identity persistence"
-state = "tested-offline"
+state = "tested-live"
 milestone = false
-tests = ["warp_identity_persists_and_never_reregisters_on_reload"]
-note = "WarpIdentity sealed through SecretStore seam and reloaded on start without re-registering. Live Cloudflare WARP API registration remains manual."
+tests = [
+    "warp_identity_persists_and_never_reregisters_on_reload",
+    "live_warp_registrar_registers_through_the_api_and_returns_valid_keys",
+]
+note = "WarpIdentity sealed through SecretStore seam and reloaded on start without re-registering. Live 2026-12-25: qgateway's LiveWarpRegistrar generated an X25519 keypair, registered through the Cloudflare WARP API, imported kind=warp without a supplied identity in 1.48 s, and mihomo egressed with warp=on (ip 104.28.251.139, NL) in 1465 ms; the sealed identity held no plaintext token in the database. Fixed during the live run: WARP's endpoint.v4 can carry a :0 port suffix and the peer IP is preferred over the hostname so mihomo never needs DNS before the tunnel is up."
 owner_commit = ""
 
 [[capability]]
@@ -334,7 +340,7 @@ id = "relay"
 title = "Relays"
 crate_path = "crates/qgateway-relay"
 surface = "Cloudflare, Vercel, Netlify forwarding programs with strict Allowlist, constant-time Relay secret, redirect manual, and Terms gate"
-state = "tested-offline"
+state = "tested-live"
 milestone = false
 tests = [
     "nist_fips_180_4_vectors",
@@ -348,8 +354,11 @@ tests = [
     "canary_secrets_never_touch_sqlite_bytes_script_or_list_responses",
     "deploy_failure_cleans_up_sealed_secrets_and_writes_no_row",
     "mail_proxy_relay_and_exit_seam_end_to_end",
+    "cloudflare_deploy_sends_bearer_multipart_secret_binding_and_reads_endpoint_url",
+    "vercel_deploy_sets_the_secret_on_the_project_then_deploys_and_remove_deletes_the_project",
+    "vercel_deploy_accepts_an_existing_project",
 ]
-note = "Complete Relays backend crate, migration, strict hostname Allowlist, constant-time qgr_ secret, Cloudflare/Vercel/Netlify templates enforcing redirect manual and header stripping, Terms of Service warning gate, /api/relay/* routes, Relay/Index page, and Vault SecretStore seam. Live hosting platform deploy remains manual."
+note = "Complete Relays backend crate, migration, strict hostname Allowlist, constant-time qgr_ secret, Cloudflare/Vercel/Netlify templates enforcing redirect manual and header stripping, Terms of Service warning gate, /api/relay/* routes, Relay/Index page, and Vault SecretStore seam. Live 2026-12-25: production Host bound HttpDeployTransport and deployed a temporary Cloudflare Worker relay (https://qgate-live-relay.mahyartd.workers.dev) and a Vercel Edge relay (https://qgate-live-vercel-<hash>-qbruh1s-projects.vercel.app/api/relay); both answered 200 to an allowlisted target with the Relay secret, 401 with a wrong secret and 403 for a host off the Allowlist, and both were removed through the Host (204) with the temporary Cloudflare token revoked. The live runs found and fixed: Cloudflare multipart uploads needed filename=\"relay.js\" on the module part; Vercel needed project creation before env upsert, ssoProtection disabled so the relay is public, the deployment URL rather than the stale alias, and /api/relay in the endpoint path. Netlify remains an honest refusal before any network call."
 owner_commit = ""
 
 [[capability]]

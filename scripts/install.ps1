@@ -9,8 +9,12 @@
 #                                        # downloads the latest release
 #   install.ps1 -BinaryPath C:\bin\qgateway.exe
 #                                        # installs a local build, no download
-#   install.ps1 -Version 0.1.0           # downloads that release tag
+#   install.ps1 -Version v0.1.0          # downloads that release tag
 #   install.ps1 -InstallDir D:\tools\qgateway
+#   $env:GITHUB_TOKEN = '...'; install.ps1   # a private repository's release
+#
+# A private repository's release assets need a GitHub token with read access,
+# passed through -Token or the GITHUB_TOKEN environment variable.
 #
 # The binary is unsigned. Windows SmartScreen warns about it the first time
 # you run it: click "More info", then "Run anyway" — after you have compared
@@ -28,7 +32,10 @@ param(
     [string]$InstallDir,
 
     # GitHub repository to download from.
-    [string]$Repo = 'mahyartdb/qgate'
+    [string]$Repo = 'mahyartdb/qgate',
+
+    # GitHub token for a private repository's release assets.
+    [string]$Token = $env:GITHUB_TOKEN
 )
 
 $ErrorActionPreference = 'Stop'
@@ -89,6 +96,8 @@ function Add-ToUserPath {
     Write-Host "Added $dirNormalized to your user PATH. Open a new terminal for it to take effect."
 }
 
+$staged = $null
+
 # --- Resolve the binary to install -----------------------------------------
 
 if ($BinaryPath) {
@@ -109,20 +118,44 @@ else {
     New-Item -ItemType Directory -Path $temp | Out-Null
     try {
         $headers = @{ 'User-Agent' = 'qgateway-installer' }
-        if ($Version) {
-            $base = "https://github.com/$Repo/releases/download/$Version"
-        }
-        else {
-            $latest = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$Repo/releases/latest"
-            $Version = $latest.tag_name
-            $base = "https://github.com/$Repo/releases/download/$Version"
-        }
-        Write-Host "Downloading Qgateway $Version for Windows (x86_64)..."
         $zipName = 'qgateway-x86_64-pc-windows-msvc.zip'
         $zip = Join-Path $temp $zipName
-        Invoke-WebRequest -Headers $headers -Uri "$base/$zipName" -OutFile $zip
         $sumsPath = Join-Path $temp $SumFile
-        Invoke-WebRequest -Headers $headers -Uri "$base/$SumFile" -OutFile $sumsPath
+        if ($Token) {
+            # A private repository serves release assets only through the API.
+            $apiHeaders = @{ 'User-Agent' = 'qgateway-installer'; Accept = 'application/vnd.github+json'; Authorization = "Bearer $Token" }
+            $releaseUri = if ($Version) {
+                "https://api.github.com/repos/$Repo/releases/tags/$Version"
+            }
+            else {
+                "https://api.github.com/repos/$Repo/releases/latest"
+            }
+            $release = Invoke-RestMethod -Headers $apiHeaders -Uri $releaseUri
+            if (-not $Version) { $Version = $release.tag_name }
+            Write-Host "Downloading Qgateway $Version for Windows (x86_64)..."
+            $assetHeaders = @{ 'User-Agent' = 'qgateway-installer'; Accept = 'application/octet-stream'; Authorization = "Bearer $Token" }
+            foreach ($pair in @(@($zipName, $zip), @($SumFile, $sumsPath))) {
+                $asset = $release.assets | Where-Object { $_.name -eq $pair[0] } | Select-Object -First 1
+                if (-not $asset) {
+                    Write-Error "Release $Version has no $($pair[0]) asset."
+                    exit 3
+                }
+                Invoke-WebRequest -Headers $assetHeaders -Uri $asset.url -OutFile $pair[1]
+            }
+        }
+        else {
+            if ($Version) {
+                $base = "https://github.com/$Repo/releases/download/$Version"
+            }
+            else {
+                $latest = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$Repo/releases/latest"
+                $Version = $latest.tag_name
+                $base = "https://github.com/$Repo/releases/download/$Version"
+            }
+            Write-Host "Downloading Qgateway $Version for Windows (x86_64)..."
+            Invoke-WebRequest -Headers $headers -Uri "$base/$zipName" -OutFile $zip
+            Invoke-WebRequest -Headers $headers -Uri "$base/$SumFile" -OutFile $sumsPath
+        }
         $sums = Get-Content -LiteralPath $sumsPath -Raw
         if (-not (Test-Checksum -Path $zip -SumsText $sums -Name $zipName)) { exit 1 }
 
@@ -133,6 +166,11 @@ else {
             exit 3
         }
         $BinaryPath = $extracted.FullName
+        # The staging folder is removed in finally; keep the binary elsewhere
+        # until it is copied to the install folder.
+        $staged = Join-Path ([System.IO.Path]::GetTempPath()) ("qgateway-bin-" + [System.Guid]::NewGuid().ToString('N') + '.exe')
+        Copy-Item -LiteralPath $BinaryPath -Destination $staged -Force
+        $BinaryPath = $staged
     }
     finally {
         Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
@@ -146,6 +184,7 @@ $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 $target = Join-Path $InstallDir 'qgateway.exe'
 Copy-Item -LiteralPath $BinaryPath -Destination $target -Force
+if ($staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
 
 Add-ToUserPath -Dir $InstallDir
 
