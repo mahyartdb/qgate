@@ -97,6 +97,7 @@ function Add-ToUserPath {
 }
 
 $staged = $null
+$stageDir = $null
 
 # --- Resolve the binary to install -----------------------------------------
 
@@ -166,10 +167,18 @@ else {
             exit 3
         }
         $BinaryPath = $extracted.FullName
-        # The staging folder is removed in finally; keep the binary elsewhere
-        # until it is copied to the install folder.
-        $staged = Join-Path ([System.IO.Path]::GetTempPath()) ("qgateway-bin-" + [System.Guid]::NewGuid().ToString('N') + '.exe')
+        # The staging folder is removed in finally; keep the binary and the
+        # frontend folders elsewhere until they are copied to the install
+        # folder.
+        $stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ("qgateway-stage-" + [System.Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $stageDir | Out-Null
+        $staged = Join-Path $stageDir 'qgateway.exe'
         Copy-Item -LiteralPath $BinaryPath -Destination $staged -Force
+        foreach ($name in @('resources', 'public')) {
+            if (Test-Path (Join-Path $temp $name)) {
+                Copy-Item -LiteralPath (Join-Path $temp $name) -Destination (Join-Path $stageDir $name) -Recurse -Force
+            }
+        }
         $BinaryPath = $staged
     }
     finally {
@@ -184,7 +193,14 @@ $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 $target = Join-Path $InstallDir 'qgateway.exe'
 Copy-Item -LiteralPath $BinaryPath -Destination $target -Force
-if ($staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+if ($staged) {
+    foreach ($name in @('resources', 'public')) {
+        if (Test-Path (Join-Path $stageDir $name)) {
+            Copy-Item -LiteralPath (Join-Path $stageDir $name) -Destination (Join-Path $InstallDir $name) -Recurse -Force
+        }
+    }
+    Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Add-ToUserPath -Dir $InstallDir
 

@@ -48,18 +48,24 @@ jobs:
               run: |
                   New-Item -ItemType Directory -Force dist | Out-Null
                   Copy-Item target/release/qgate.exe dist/qgateway.exe
-                  Compress-Archive -Path dist/qgateway.exe -DestinationPath "dist/qgateway-${{ matrix.triple }}.zip" -Force
-                  Remove-Item dist/qgateway.exe
+                  # The Host serves ./resources/views/app.html and ./public/build
+                  # beside itself, so a release carries the frontend too.
+                  Copy-Item resources dist/resources -Recurse
+                  Copy-Item public dist/public -Recurse
+                  Compress-Archive -Path dist/qgateway.exe, dist/resources, dist/public -DestinationPath "dist/qgateway-${{ matrix.triple }}.zip" -Force
+                  Remove-Item dist/qgateway.exe, dist/resources, dist/public -Recurse -Force
 
             - name: Package (Unix)
               if: matrix.os != 'windows-latest'
               run: |
                   set -eu
-                  mkdir -p dist
-                  cp target/release/qgate dist/qgateway
-                  chmod 755 dist/qgateway
-                  tar -czf "dist/qgateway-${{ matrix.triple }}.tar.gz" -C dist qgateway
-                  rm dist/qgateway
+                  mkdir -p dist/qgateway-dist
+                  cp target/release/qgate dist/qgateway-dist/qgateway
+                  chmod 755 dist/qgateway-dist/qgateway
+                  cp -r resources dist/qgateway-dist/resources
+                  cp -r public dist/qgateway-dist/public
+                  tar -czf "dist/qgateway-${{ matrix.triple }}.tar.gz" -C dist/qgateway-dist .
+                  rm -rf dist/qgateway-dist
 
             - name: Upload artifact
               uses: actions/upload-artifact@v4

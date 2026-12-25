@@ -28,9 +28,11 @@ SUM_FILE="SHA256SUMS.txt"
 OS=""
 ARCH=""
 BINARY_PATH=""
+BINARY_PATH_BEFORE=""
 VERSION=""
 INSTALL_DIR=""
 TOKEN="${GITHUB_TOKEN:-}"
+TEMP_EXTRACT_DIR=""
 
 die() {
     echo "install.sh: $1" >&2
@@ -238,12 +240,14 @@ fi
 # A local binary carries no SHA256SUMS.txt; print its hash so it can be
 # compared with the checksum you got the binary with, by hand.
 if [ -n "$BINARY_PATH" ]; then
+    BINARY_PATH_BEFORE="$BINARY_PATH"
     [ -f "$BINARY_PATH" ] || die "binary not found: $BINARY_PATH"
     hash=$(sha256_of "$BINARY_PATH")
     echo "SHA-256 of the local binary:"
     echo "  $hash"
 else
     download
+    TEMP_EXTRACT_DIR="$(dirname "$BINARY_PATH")"
 fi
 
 ask_install_dir
@@ -258,6 +262,16 @@ mkdir -p "$INSTALL_DIR"
 target="$INSTALL_DIR/qgateway"
 cp "$BINARY_PATH" "$target"
 chmod 755 "$target"
+
+# An archive install also carries resources/ and public/ beside the binary;
+# the Host serves them from the folder it sits in.
+if [ -z "$BINARY_PATH_BEFORE" ] && [ -d "$TEMP_EXTRACT_DIR" ]; then
+    for name in resources public; do
+        if [ -d "$TEMP_EXTRACT_DIR/$name" ]; then
+            cp -r "$TEMP_EXTRACT_DIR/$name" "$INSTALL_DIR/$name"
+        fi
+    done
+fi
 
 # Add to PATH in the shell rc, once.
 case "$OS" in
