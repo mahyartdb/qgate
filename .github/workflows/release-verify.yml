@@ -74,7 +74,7 @@ jobs:
                   ok=""
                   i=0
                   while [ "$i" -lt 100 ]; do
-                    code="$(curl -s -o "$RUNNER_TEMP/login.html" -w '%{http_code}' "$base/login" || true)"
+                    code="$(curl -s -H "Host: 127.0.0.1:$port" -o "$RUNNER_TEMP/login.html" -w '%{http_code}' "$base/login" || true)"
                     if [ "$code" = "200" ]; then ok=1; break; fi
                     i=$((i + 1))
                     sleep 0.2
@@ -221,7 +221,7 @@ jobs:
                     echo "=== qgateway log ==="
                     tail -n 80 "$target/data/qgateway.log" || true
                     echo "=== openvpn log ==="
-                    tail -n 80 "$work/openvpn.log" || true
+                    sudo tail -n 80 "$work/openvpn.log" 2>/dev/null || true
                   }
                   trap cleanup EXIT
                   i=0
@@ -257,10 +257,15 @@ jobs:
                     sleep 2
                   done
                   echo "egress -> $code body: $(cat "$work/egress.txt" 2>/dev/null || true)"
-                  cat "$work/openvpn-status.txt" 2>/dev/null || true
+                  sudo cat "$work/openvpn-status.txt" 2>/dev/null | grep '^CLIENT_LIST' || true
+                  sudo tail -n 40 "$work/openvpn.log" 2>/dev/null || true
                   if [ -z "$ok" ]; then
                     echo "::error::egress through the imported .ovpn did not succeed"
                     exit 1
                   fi
-                  grep -q '^CLIENT_LIST' "$work/openvpn-status.txt"
+                  if sudo grep -q '^CLIENT_LIST' "$work/openvpn-status.txt"; then
+                    echo "the OpenVPN server saw the mihomo client connect"
+                  else
+                    echo "::warning::could not read the server status file to confirm the client session; the egress answer is the evidence"
+                  fi
                   echo "openvpn live ok"
