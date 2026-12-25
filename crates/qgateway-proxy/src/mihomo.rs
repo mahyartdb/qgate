@@ -338,9 +338,7 @@ pub enum MihomoOutbound {
         #[serde(skip_serializing_if = "Option::is_none")]
         key: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        tls_auth: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        key_direction: Option<u8>,
+        tls_crypt: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cipher: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -623,8 +621,7 @@ impl MihomoOutbound {
                 proto,
                 cert,
                 key,
-                tls_auth,
-                key_direction,
+                tls_crypt,
                 cipher,
                 auth,
                 username,
@@ -639,8 +636,7 @@ impl MihomoOutbound {
                 ca: REDACTED.to_owned(),
                 cert: cert.as_ref().map(|_| REDACTED.to_owned()),
                 key: key.as_ref().map(|_| REDACTED.to_owned()),
-                tls_auth: tls_auth.as_ref().map(|_| REDACTED.to_owned()),
-                key_direction: *key_direction,
+                tls_crypt: tls_crypt.as_ref().map(|_| REDACTED.to_owned()),
                 cipher: cipher.clone(),
                 auth: auth.clone(),
                 username: username.clone(),
@@ -769,6 +765,12 @@ impl MihomoOutbound {
                 port,
                 proto,
                 ca,
+                cert,
+                key,
+                tls_crypt,
+                cipher,
+                auth,
+                username,
                 dialer_proxy,
                 ..
             } => {
@@ -778,6 +780,36 @@ impl MihomoOutbound {
                 if proto != "tcp" && proto != "udp" {
                     return Err(format!(
                         "OpenVPN outbound `{name}` proto must be `tcp` or `udp`, got `{proto}`"
+                    ));
+                }
+                if tls_crypt.as_deref().is_none_or(|value| value.trim().is_empty()) {
+                    return Err(format!(
+                        "OpenVPN outbound `{name}` requires an inline tls-crypt key; mihomo's OpenVPN outbound requires tls-crypt"
+                    ));
+                }
+                if cert.is_some() != key.is_some() {
+                    return Err(format!(
+                        "OpenVPN outbound `{name}` must set both cert and key, or neither"
+                    ));
+                }
+                if cert.is_none() && username.as_deref().is_none_or(|value| value.trim().is_empty()) {
+                    return Err(format!(
+                        "OpenVPN outbound `{name}` requires either cert and key or a username"
+                    ));
+                }
+                if let Some(cipher) = cipher.as_deref() {
+                    let upper = cipher.to_ascii_uppercase();
+                    if upper != "AES-128-GCM" && upper != "AES-256-GCM" {
+                        return Err(format!(
+                            "OpenVPN outbound `{name}` cipher `{cipher}` is unsupported; mihomo's OpenVPN outbound supports AES-128-GCM and AES-256-GCM"
+                        ));
+                    }
+                }
+                if let Some(auth) = auth.as_deref()
+                    && !auth.eq_ignore_ascii_case("SHA256")
+                {
+                    return Err(format!(
+                        "OpenVPN outbound `{name}` auth `{auth}` is unsupported; mihomo's OpenVPN outbound supports SHA256"
                     ));
                 }
                 (name, server, *port, dialer_proxy)
@@ -1219,8 +1251,7 @@ fn write_outbound_yaml(out: &mut String, outbound: &MihomoOutbound) {
             ca,
             cert,
             key,
-            tls_auth,
-            key_direction,
+            tls_crypt,
             cipher,
             auth,
             username,
@@ -1235,10 +1266,7 @@ fn write_outbound_yaml(out: &mut String, outbound: &MihomoOutbound) {
             let _ = writeln!(out, "    ca: {}", yaml_quote(ca));
             write_opt_str(out, "cert", cert.as_deref());
             write_opt_str(out, "key", key.as_deref());
-            write_opt_str(out, "tls-auth", tls_auth.as_deref());
-            if let Some(kd) = key_direction {
-                let _ = writeln!(out, "    key-direction: {kd}");
-            }
+            write_opt_str(out, "tls-crypt", tls_crypt.as_deref());
             write_opt_str(out, "cipher", cipher.as_deref());
             write_opt_str(out, "auth", auth.as_deref());
             write_opt_str(out, "username", username.as_deref());

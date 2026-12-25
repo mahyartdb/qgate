@@ -147,7 +147,10 @@ pub async fn init(
     // process. It reads its settings from the `.env` in the folder it
     // starts in, so it runs from the program folder, where the `.env` and
     // the Data folder are.
-    let migrate = Command::new(program.join(binary_name()))
+    // `migrate` is this same binary: an installed program is named
+    // `qgateway`/`qgateway.exe`, not the build's `qgate`.
+    let current = std::env::current_exe().context("cannot find the qgateway program")?;
+    let migrate = Command::new(&current)
         .arg("migrate")
         .arg("--force")
         .current_dir(&program)
@@ -234,11 +237,6 @@ async fn owner_exists(connection: &laravel::db::Connection) -> laravel::Result<b
         .await?
         .ok_or_else(|| laravel::Error::msg("the users table holds no rows to count"))?;
     Ok(row.try_get::<i64>("count")? > 0)
-}
-
-/// The program file beside the running one. `migrate` is the same binary.
-fn binary_name() -> &'static str {
-    if cfg!(windows) { "qgate.exe" } else { "qgate" }
 }
 
 /// Boot settings only. Everything the Owner can change lives in the

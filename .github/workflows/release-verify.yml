@@ -1,0 +1,266 @@
+name: Release verification
+
+on:
+    workflow_dispatch:
+        inputs:
+            version:
+                description: Release tag to verify (for example v0.1.1)
+                required: true
+                default: v0.1.1
+
+permissions:
+    contents: read
+
+jobs:
+    unix-lifecycle:
+        name: lifecycle and terminal close on ${{ matrix.os }}
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 30
+        strategy:
+            fail-fast: false
+            matrix:
+                os: [ubuntu-latest, macos-latest]
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Install release anonymously through install.sh
+              env:
+                  VERSION: ${{ inputs.version }}
+              run: |
+                  set -euo pipefail
+                  target="$RUNNER_TEMP/qgateway-lifecycle"
+                  printf '%s\n' "$target" | ./scripts/install.sh --version "$VERSION"
+                  test -x "$target/qgateway"
+                  installed="$("$target/qgateway" --version)"
+                  echo "installed: $installed"
+                  case "$installed" in
+                    qgateway\ *) ;;
+                    *) echo "::error::unexpected --version output: $installed"; exit 1 ;;
+                  esac
+
+            - name: Init, start in a pty, close the terminal, log in, stop
+              run: |
+                  set -euo pipefail
+                  target="$RUNNER_TEMP/qgateway-lifecycle"
+                  cd "$target"
+                  ./qgateway init --data-dir data > "$RUNNER_TEMP/init.out" 2>&1
+                  cat "$RUNNER_TEMP/init.out"
+                  pw="$(sed -n 's/^Setup password: //p' "$RUNNER_TEMP/init.out" | head -n 1)"
+                  test -n "$pw"
+                  port=18081
+                  base="http://127.0.0.1:$port"
+                  python3 - "$target/qgateway" "$target" "$port" <<'PY'
+                  import os, pty, sys
+                  exe, cwd, port = sys.argv[1], sys.argv[2], sys.argv[3]
+                  pid, fd = pty.fork()
+                  if pid == 0:
+                      os.chdir(cwd)
+                      os.execv(exe, [exe, "start", "--data-dir", "data", "--port", port])
+                  data = b""
+                  while True:
+                      try:
+                          chunk = os.read(fd, 4096)
+                      except OSError:
+                          break
+                      if not chunk:
+                          break
+                      data += chunk
+                  _, status = os.waitpid(pid, 0)
+                  sys.stdout.write(data.decode(errors="replace"))
+                  if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
+                      raise SystemExit(f"start failed in pty: status {status}")
+                  os.close(fd)
+                  PY
+                  ok=""
+                  i=0
+                  while [ "$i" -lt 100 ]; do
+                    code="$(curl -s -o "$RUNNER_TEMP/login.html" -w '%{http_code}' "$base/login" || true)"
+                    if [ "$code" = "200" ]; then ok=1; break; fi
+                    i=$((i + 1))
+                    sleep 0.2
+                  done
+                  test -n "$ok"
+                  grep -qi '<html' "$RUNNER_TEMP/login.html"
+                  ./qgateway status --data-dir data | tee "$RUNNER_TEMP/status.out"
+                  grep -q "is running" "$RUNNER_TEMP/status.out"
+                  jar="$RUNNER_TEMP/jar.txt"
+                  curl -s -c "$jar" -H "Host: 127.0.0.1:$port" "$base/login" -o /dev/null
+                  xsrf="$(awk '$6=="XSRF-TOKEN" {print $7}' "$jar" | tail -n 1)"
+                  payload="$(PW="$pw" python3 -c 'import json, os; print(json.dumps({"username": "admin", "password": os.environ["PW"]}))')"
+                  code="$(curl -s -b "$jar" -c "$jar" -H "Host: 127.0.0.1:$port" -H "Origin: $base" -H "X-XSRF-TOKEN: $xsrf" -H 'Content-Type: application/json' -d "$payload" -o "$RUNNER_TEMP/login.out" -w '%{http_code}' "$base/login")"
+                  echo "login -> $code"
+                  case "$code" in
+                    200|302) ;;
+                    *) echo "::error::login failed: $code"; cat "$RUNNER_TEMP/login.out"; exit 1 ;;
+                  esac
+                  ./qgateway stop --data-dir data
+                  if curl -s -o /dev/null "$base/login"; then
+                    echo "::error::Host still listening after stop"
+                    exit 1
+                  fi
+                  echo "lifecycle and terminal close ok on $RUNNER_OS"
+
+    openvpn-live:
+        name: OpenVPN .ovpn through mihomo
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Install release anonymously through install.sh
+              env:
+                  VERSION: ${{ inputs.version }}
+              run: |
+                  set -euo pipefail
+                  target="$RUNNER_TEMP/qgateway-openvpn"
+                  printf '%s\n' "$target" | ./scripts/install.sh --version "$VERSION"
+                  test -x "$target/qgateway"
+                  "$target/qgateway" --version
+
+            - name: Run a local OpenVPN server and route traffic through the imported .ovpn
+              run: |
+                  set -euo pipefail
+                  target="$RUNNER_TEMP/qgateway-openvpn"
+                  work="$RUNNER_TEMP/openvpn-work"
+                  mkdir -p "$work"
+                  cd "$target"
+                  sudo apt-get update -qq
+                  sudo apt-get install -y -qq openvpn easy-rsa iptables iproute2
+                  sudo modprobe tun || true
+                  if [ ! -e /dev/net/tun ]; then
+                    sudo mkdir -p /dev/net
+                    sudo mknod /dev/net/tun c 10 200
+                    sudo chmod 666 /dev/net/tun
+                  fi
+                  ls -l /dev/net/tun
+
+                  export EASYRSA_PKI="$work/pki"
+                  export EASYRSA_BATCH=1
+                  export EASYRSA_ALGO=ec
+                  export EASYRSA_CURVE=prime256v1
+                  easyrsa=/usr/share/easy-rsa/easyrsa
+                  "$easyrsa" init-pki >/dev/null
+                  "$easyrsa" build-ca nopass >/dev/null
+                  "$easyrsa" gen-req server nopass >/dev/null
+                  "$easyrsa" sign-req server server >/dev/null
+                  "$easyrsa" gen-req client nopass >/dev/null
+                  "$easyrsa" sign-req client client >/dev/null
+                  openvpn --genkey secret "$work/ta.key" || openvpn --genkey --secret "$work/ta.key"
+
+                  cat > "$work/server.conf" <<EOF
+                  port 1194
+                  proto tcp
+                  dev tun
+                  ca $work/pki/ca.crt
+                  cert $work/pki/issued/server.crt
+                  key $work/pki/private/server.key
+                  dh none
+                  tls-crypt $work/ta.key
+                  server 10.8.0.0 255.255.255.0
+                  ifconfig-pool-persist /dev/null
+                  push "redirect-gateway def1"
+                  push "dhcp-option DNS 1.1.1.1"
+                  keepalive 10 60
+                  persist-key
+                  persist-tun
+                  verb 3
+                  status $work/openvpn-status.txt 1
+                  EOF
+                  sudo openvpn --config "$work/server.conf" --daemon --log "$work/openvpn.log"
+                  i=0
+                  while [ "$i" -lt 50 ]; do
+                    if ss -ltn | grep -q ':1194 '; then break; fi
+                    i=$((i + 1))
+                    sleep 0.2
+                  done
+                  ss -ltn | grep ':1194 '
+                  iface="$(ip route | awk '/^default/ {print $5; exit}')"
+                  sudo sysctl -w net.ipv4.ip_forward=1
+                  sudo iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o "$iface" -j MASQUERADE
+                  sudo iptables -A FORWARD -i tun0 -o "$iface" -j ACCEPT
+                  sudo iptables -A FORWARD -i "$iface" -o tun0 -m state --state RELATED,ESTABLISHED -j ACCEPT
+
+                  cat > "$work/client.ovpn" <<EOF
+                  client
+                  dev tun
+                  proto tcp
+                  remote 127.0.0.1 1194
+                  nobind
+                  persist-key
+                  persist-tun
+                  remote-cert-tls server
+                  cipher AES-256-GCM
+                  auth SHA256
+                  <ca>
+                  $(cat "$work/pki/ca.crt")
+                  </ca>
+                  <cert>
+                  $(cat "$work/pki/issued/client.crt")
+                  </cert>
+                  <key>
+                  $(cat "$work/pki/private/client.key")
+                  </key>
+                  <tls-crypt>
+                  $(cat "$work/ta.key")
+                  </tls-crypt>
+                  EOF
+
+                  ./qgateway deps install --data-dir data
+                  ./qgateway init --data-dir data > "$work/init.out" 2>&1
+                  cat "$work/init.out"
+                  pw="$(sed -n 's/^Setup password: //p' "$work/init.out" | head -n 1)"
+                  test -n "$pw"
+                  port=18082
+                  base="http://127.0.0.1:$port"
+                  ./qgateway start --data-dir data --port "$port"
+                  cleanup() {
+                    ./qgateway stop --data-dir data >/dev/null 2>&1 || true
+                    sudo pkill openvpn || true
+                    echo "=== mihomo config ==="
+                    find "$target/data" -maxdepth 4 -name '*.yaml' -print -exec cat {} \; || true
+                    echo "=== qgateway log ==="
+                    tail -n 80 "$target/data/qgateway.log" || true
+                    echo "=== openvpn log ==="
+                    tail -n 80 "$work/openvpn.log" || true
+                  }
+                  trap cleanup EXIT
+                  i=0
+                  while [ "$i" -lt 100 ]; do
+                    if curl -s -o /dev/null "$base/login"; then break; fi
+                    i=$((i + 1))
+                    sleep 0.2
+                  done
+                  jar="$work/jar.txt"
+                  curl -s -c "$jar" -H "Host: 127.0.0.1:$port" "$base/login" -o /dev/null
+                  xsrf="$(awk '$6=="XSRF-TOKEN" {print $7}' "$jar" | tail -n 1)"
+                  payload="$(PW="$pw" python3 -c 'import json, os; print(json.dumps({"username": "admin", "password": os.environ["PW"]}))')"
+                  code="$(curl -s -b "$jar" -c "$jar" -H "Host: 127.0.0.1:$port" -H "Origin: $base" -H "X-XSRF-TOKEN: $xsrf" -H 'Content-Type: application/json' -d "$payload" -o "$work/login.out" -w '%{http_code}' "$base/login")"
+                  echo "login -> $code"
+                  case "$code" in
+                    200|302) ;;
+                    *) cat "$work/login.out"; exit 1 ;;
+                  esac
+                  xsrf="$(awk '$6=="XSRF-TOKEN" {print $7}' "$jar" | tail -n 1)"
+                  body="$(python3 -c 'import json, sys; print(json.dumps({"name": "ovpn-local", "kind": "openvpn", "config": open(sys.argv[1]).read()}))' "$work/client.ovpn")"
+                  code="$(curl -s -b "$jar" -c "$jar" -H "Host: 127.0.0.1:$port" -H "Origin: $base" -H "X-XSRF-TOKEN: $xsrf" -H 'Content-Type: application/json' -d "$body" -o "$work/import.out" -w '%{http_code}' "$base/api/proxy/import")"
+                  echo "import -> $code $(cat "$work/import.out")"
+                  test "$code" = "200"
+                  socks_port="$(python3 -c 'import json, re, sys; m = re.search(r"socks5h://127\.0\.0\.1:(\d+)", open(sys.argv[1]).read()); print(m.group(1) if m else "")' "$work/import.out")"
+                  test -n "$socks_port"
+                  echo "socks port: $socks_port"
+                  ok=""
+                  i=0
+                  while [ "$i" -lt 90 ]; do
+                    code="$(curl -s --max-time 15 --socks5-hostname "127.0.0.1:$socks_port" -o "$work/egress.txt" -w '%{http_code}' https://api.ipify.org || true)"
+                    if [ "$code" = "200" ]; then ok=1; break; fi
+                    i=$((i + 1))
+                    sleep 2
+                  done
+                  echo "egress -> $code body: $(cat "$work/egress.txt" 2>/dev/null || true)"
+                  cat "$work/openvpn-status.txt" 2>/dev/null || true
+                  if [ -z "$ok" ]; then
+                    echo "::error::egress through the imported .ovpn did not succeed"
+                    exit 1
+                  fi
+                  grep -q '^CLIENT_LIST' "$work/openvpn-status.txt"
+                  echo "openvpn live ok"

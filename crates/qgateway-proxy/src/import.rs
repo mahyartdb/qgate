@@ -922,25 +922,25 @@ pub struct OpenVpnCredentials {
 
 /// Parse an OpenVPN `.ovpn` profile using a strict directive allowlist.
 ///
-/// Inline `<ca>`, `<cert>`, `<key>`, and `<tls-auth>` blocks are extracted into
+/// Inline `<ca>`, `<cert>`, `<key>`, and `<tls-crypt>` blocks are extracted into
 /// structured mihomo `openvpn` fields. External file paths for those directives
 /// and any script/exec/management directive (`up`, `down`, `route-up`,
 /// `route-pre-down`, `ipchange`, `script-security`, `plugin`, `management`,
 /// `log`, `status`, etc.) are explicitly refused with an error naming the
-/// directive.
+/// directive. `<tls-auth>` is refused because mihomo's OpenVPN outbound requires
+/// an inline `<tls-crypt>` key instead.
 pub fn parse_openvpn(name: &str, ovpn: &str, creds: OpenVpnCredentials) -> Result<MihomoOutbound, ImportError> {
     validate_proxy_name(name).map_err(ImportError::new)?;
 
     let mut server: Option<String> = None;
     let mut port: Option<u16> = None;
     let mut proto: Option<String> = None;
-    let mut key_direction: Option<u8> = None;
     let mut cipher: Option<String> = None;
     let mut auth: Option<String> = None;
     let mut ca: Option<String> = None;
     let mut cert: Option<String> = None;
     let mut key: Option<String> = None;
-    let mut tls_auth: Option<String> = None;
+    let mut tls_crypt: Option<String> = None;
 
     let mut active_block: Option<(String, Vec<String>)> = None;
 
@@ -956,7 +956,7 @@ pub fn parse_openvpn(name: &str, ovpn: &str, creds: OpenVpnCredentials) -> Resul
                     "ca" => ca = Some(content),
                     "cert" => cert = Some(content),
                     "key" => key = Some(content),
-                    "tls-auth" => tls_auth = Some(content),
+                    "tls-crypt" => tls_crypt = Some(content),
                     _ => {}
                 }
                 active_block = None;
@@ -972,9 +972,14 @@ pub fn parse_openvpn(name: &str, ovpn: &str, creds: OpenVpnCredentials) -> Resul
 
         if let Some(tag) = trimmed.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
             let lower = tag.to_ascii_lowercase();
-            if matches!(lower.as_str(), "ca" | "cert" | "key" | "tls-auth") {
+            if matches!(lower.as_str(), "ca" | "cert" | "key" | "tls-crypt") {
                 active_block = Some((lower, Vec::new()));
                 continue;
+            }
+            if lower == "tls-auth" {
+                return Err(ImportError::new(format!(
+                    ".ovpn line {line_no}: inline `<tls-auth>` is refused; mihomo's OpenVPN outbound requires an inline `<tls-crypt>` key"
+                )));
             }
             return Err(ImportError::new(format!(
                 ".ovpn line {line_no}: inline block `<{tag}>` is not in the allowlist and is refused"
@@ -1036,20 +1041,6 @@ pub fn parse_openvpn(name: &str, ovpn: &str, creds: OpenVpnCredentials) -> Resul
                     .ok_or_else(|| ImportError::new(format!(".ovpn line {line_no}: `proto` requires a value")))?;
                 proto = Some(normalize_ovpn_proto(line_no, p)?);
             }
-            "key-direction" => {
-                let kd = tokens.first().ok_or_else(|| {
-                    ImportError::new(format!(".ovpn line {line_no}: `key-direction` requires a value"))
-                })?;
-                let parsed = kd
-                    .parse::<u8>()
-                    .map_err(|_| ImportError::new(format!(".ovpn line {line_no}: invalid `key-direction` `{kd}`")))?;
-                if parsed > 1 {
-                    return Err(ImportError::new(format!(
-                        ".ovpn line {line_no}: `key-direction` must be 0 or 1"
-                    )));
-                }
-                key_direction = Some(parsed);
-            }
             "cipher" => {
                 if let Some(v) = tokens.first() {
                     cipher = Some(v.clone());
@@ -1092,6 +1083,14 @@ pub fn parse_openvpn(name: &str, ovpn: &str, creds: OpenVpnCredentials) -> Resul
             ".ovpn inline `<ca>` block does not contain PEM certificate data",
         ));
     }
+    let tls_crypt = tls_crypt.ok_or_else(|| {
+        ImportError::new(".ovpn missing inline `<tls-crypt>` key; mihomo's OpenVPN outbound requires tls-crypt")
+    })?;
+    if !tls_crypt.contains("-----BEGIN OpenVPN Static key") {
+        return Err(ImportError::new(
+            ".ovpn inline `<tls-crypt>` block does not contain an OpenVPN static key",
+        ));
+    }
 
     let outbound = MihomoOutbound::OpenVpn {
         name: name.to_owned(),
@@ -1101,8 +1100,7 @@ pub fn parse_openvpn(name: &str, ovpn: &str, creds: OpenVpnCredentials) -> Resul
         ca,
         cert,
         key,
-        tls_auth,
-        key_direction,
+        tls_crypt: Some(tls_crypt),
         cipher,
         auth,
         username: creds.username,

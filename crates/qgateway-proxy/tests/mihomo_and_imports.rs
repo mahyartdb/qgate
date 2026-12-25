@@ -24,7 +24,7 @@ use qgateway_proxy::{
 const SAMPLE_CA: &str = "-----BEGIN CERTIFICATE-----\nMIIBCAKEAAE=\n-----END CERTIFICATE-----";
 const SAMPLE_CERT: &str = "-----BEGIN CERTIFICATE-----\nMIIBCLIENTAAE=\n-----END CERTIFICATE-----";
 const SAMPLE_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIIBPRIVATEKEYAAE=\n-----END PRIVATE KEY-----";
-const SAMPLE_TLS_AUTH: &str =
+const SAMPLE_TLS_CRYPT: &str =
     "-----BEGIN OpenVPN Static key V1-----\n0123456789abcdef\n-----END OpenVPN Static key V1-----";
 
 #[test]
@@ -407,12 +407,11 @@ fn wireguard_and_openvpn_importers_and_two_hop_chain_validation() {
          remote-cert-tls server\n\
          cipher AES-256-GCM\n\
          auth SHA256\n\
-         key-direction 1\n\
          auth-user-pass\n\
          <ca>\n{SAMPLE_CA}\n</ca>\n\
          <cert>\n{SAMPLE_CERT}\n</cert>\n\
          <key>\n{SAMPLE_KEY}\n</key>\n\
-         <tls-auth>\n{SAMPLE_TLS_AUTH}\n</tls-auth>\n"
+         <tls-crypt>\n{SAMPLE_TLS_CRYPT}\n</tls-crypt>\n"
     );
     let ovpn = parse_openvpn(
         "ovpn-ch",
@@ -428,7 +427,7 @@ fn wireguard_and_openvpn_importers_and_two_hop_chain_validation() {
             server,
             port,
             proto,
-            key_direction,
+            tls_crypt,
             cipher,
             auth,
             ..
@@ -436,12 +435,33 @@ fn wireguard_and_openvpn_importers_and_two_hop_chain_validation() {
             assert_eq!(server, "vpn.example.com");
             assert_eq!(port, 1194);
             assert_eq!(proto, "tcp");
-            assert_eq!(key_direction, Some(1));
+            assert_eq!(tls_crypt.as_deref(), Some(SAMPLE_TLS_CRYPT));
             assert_eq!(cipher.as_deref(), Some("AES-256-GCM"));
             assert_eq!(auth.as_deref(), Some("SHA256"));
         }
         other => panic!("unexpected outbound: {other:?}"),
     }
+
+    // mihomo's OpenVPN outbound requires tls-crypt; inline tls-auth and a
+    // missing tls-crypt are refused, as are unsupported cipher/auth values.
+    let no_tls_crypt = format!(
+        "client\ndev tun\nproto udp\nremote vpn.example.com 1194\n<ca>\n{SAMPLE_CA}\n</ca>\n<tls-auth>\n{SAMPLE_TLS_CRYPT}\n</tls-auth>\n"
+    );
+    let err =
+        parse_openvpn("ovpn-no-tc", &no_tls_crypt, OpenVpnCredentials::default()).expect_err("tls-auth is refused");
+    assert!(err.message.contains("tls-auth"), "{}", err.message);
+    let missing = format!("client\ndev tun\nproto udp\nremote vpn.example.com 1194\n<ca>\n{SAMPLE_CA}\n</ca>\n");
+    let err = parse_openvpn("ovpn-missing-tc", &missing, OpenVpnCredentials::default())
+        .expect_err("missing tls-crypt is refused");
+    assert!(err.message.contains("tls-crypt"), "{}", err.message);
+    let bad_cipher = valid_ovpn.replace("cipher AES-256-GCM", "cipher AES-128-CBC");
+    let err = parse_openvpn("ovpn-bad-cipher", &bad_cipher, OpenVpnCredentials::default())
+        .expect_err("unsupported cipher is refused");
+    assert!(err.message.contains("AES-128-CBC"), "{}", err.message);
+    let bad_auth = valid_ovpn.replace("auth SHA256", "auth SHA1");
+    let err = parse_openvpn("ovpn-bad-auth", &bad_auth, OpenVpnCredentials::default())
+        .expect_err("unsupported auth is refused");
+    assert!(err.message.contains("SHA1"), "{}", err.message);
 
     // Explicitly refuse every dangerous OpenVPN directive, naming it.
     for directive in [
@@ -459,6 +479,7 @@ fn wireguard_and_openvpn_importers_and_two_hop_chain_validation() {
         "cert /etc/openvpn/client.crt",
         "key /etc/openvpn/client.key",
         "tls-auth /etc/openvpn/ta.key 1",
+        "tls-crypt /etc/openvpn/tc.key",
         "auth-user-pass /etc/openvpn/pass.txt",
     ] {
         let bad = format!("{valid_ovpn}\n{directive}\n");

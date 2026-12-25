@@ -25,7 +25,6 @@ jobs:
             - name: Install from the release through install.sh
               env:
                   VERSION: ${{ inputs.version }}
-                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               run: |
                   set -euo pipefail
                   target="$RUNNER_TEMP/qgateway-bin"

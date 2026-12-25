@@ -133,7 +133,7 @@ async fn migrations_run_on_temp_sqlite_and_routes_answer() {
             "kind": "openvpn",
             "username": "ovpn-user",
             "password": "CANARY_OVPN_PASS",
-            "config": "client\nproto udp\nremote vpn.example.com 1194\n<ca>\n-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n</ca>\n<key>\n-----BEGIN PRIVATE KEY-----\nCANARY_OVPN_KEY\n-----END PRIVATE KEY-----\n</key>\n",
+            "config": "client\nproto udp\nremote vpn.example.com 1194\n<ca>\n-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n</ca>\n<cert>\n-----BEGIN CERTIFICATE-----\nCANARY_OVPN_CERT\n-----END CERTIFICATE-----\n</cert>\n<key>\n-----BEGIN PRIVATE KEY-----\nCANARY_OVPN_KEY\n-----END PRIVATE KEY-----\n</key>\n<tls-crypt>\n-----BEGIN OpenVPN Static key V1-----\n0123456789abcdef\n-----END OpenVPN Static key V1-----\n</tls-crypt>\n",
         }))
         .await
         .assert_ok()

@@ -12,20 +12,26 @@ use std::process::{Command, Stdio};
 /// by side.
 struct Install {
     root: PathBuf,
+    binary: String,
 }
 
 impl Install {
     /// A folder holding only the program: no `.env`, no storage, no data.
     fn new(name: &str) -> Self {
+        let binary = if cfg!(windows) { "qgate.exe" } else { "qgate" }.to_owned();
+        Self::with_binary(name, binary)
+    }
+
+    fn with_binary(name: &str, binary: String) -> Self {
         let root = std::env::temp_dir().join(format!("qgateway-init-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::copy(env!("CARGO_BIN_EXE_qgate"), root.join(binary_name())).unwrap();
-        Self { root }
+        std::fs::copy(env!("CARGO_BIN_EXE_qgate"), root.join(&binary)).unwrap();
+        Self { root, binary }
     }
 
     fn command(&self, arguments: &[&str], from: &Path) -> Command {
-        let mut command = Command::new(self.root.join(binary_name()));
+        let mut command = Command::new(self.root.join(&self.binary));
         command
             .args(arguments)
             .current_dir(from)
@@ -36,8 +42,30 @@ impl Install {
     }
 }
 
-fn binary_name() -> String {
-    if cfg!(windows) { "qgate.exe" } else { "qgate" }.to_owned()
+#[test]
+fn init_runs_migrations_when_the_program_has_the_installed_name() {
+    let binary = if cfg!(windows) { "qgateway.exe" } else { "qgateway" }.to_owned();
+    let install = Install::with_binary("installed-name", binary);
+    let ran_in = install.root.join("ran-here");
+    std::fs::create_dir_all(&ran_in).unwrap();
+
+    let run = install
+        .command(&["init", "--data-dir", "data"], &ran_in)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+    assert!(
+        run.status.success(),
+        "init failed with the installed program name.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("Setup password: "),
+        "init prints a Setup password. stdout:\n{stdout}"
+    );
+    assert!(install.root.join(".env").is_file(), "init wrote .env");
+    assert!(install.root.join("data").is_dir(), "init created the Data folder");
+    let _ = std::fs::remove_dir_all(&install.root);
 }
 
 #[test]

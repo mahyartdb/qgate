@@ -2764,7 +2764,7 @@ dependencies = [
 
 [[package]]
 name = "qgate"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argon2",
  "base64",
@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "qgateway-identity"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "qgateway-llm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "bytes",
@@ -2836,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "qgateway-mail"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ammonia",
  "getrandom 0.3.4",
@@ -2857,7 +2857,7 @@ dependencies = [
 
 [[package]]
 name = "qgateway-proxy"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "getrandom 0.3.4",
@@ -2876,7 +2876,7 @@ dependencies = [
 
 [[package]]
 name = "qgateway-relay"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "getrandom 0.3.4",
  "laravel-rust",
