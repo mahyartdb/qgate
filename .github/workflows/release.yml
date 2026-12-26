@@ -49,9 +49,9 @@ jobs:
                   New-Item -ItemType Directory -Force dist | Out-Null
                   Copy-Item target/release/qgate.exe dist/qgateway.exe
                   # The Host serves ./resources/views/app.html and ./public/build
-                  # beside itself, so a release carries the frontend too.
-                  Copy-Item resources dist/resources -Recurse
-                  Copy-Item public dist/public -Recurse
+                  # beside itself, so a release carries the built frontend only.
+                  Copy-Item resources/views dist/resources/views -Recurse
+                  Copy-Item public/build dist/public/build -Recurse
                   Compress-Archive -Path dist/qgateway.exe, dist/resources, dist/public -DestinationPath "dist/qgateway-${{ matrix.triple }}.zip" -Force
                   Remove-Item dist/qgateway.exe, dist/resources, dist/public -Recurse -Force
 
@@ -59,11 +59,11 @@ jobs:
               if: matrix.os != 'windows-latest'
               run: |
                   set -eu
-                  mkdir -p dist/qgateway-dist
+                  mkdir -p dist/qgateway-dist/resources dist/qgateway-dist/public
                   cp target/release/qgate dist/qgateway-dist/qgateway
                   chmod 755 dist/qgateway-dist/qgateway
-                  cp -r resources dist/qgateway-dist/resources
-                  cp -r public dist/qgateway-dist/public
+                  cp -r resources/views dist/qgateway-dist/resources/views
+                  cp -r public/build dist/qgateway-dist/public/build
                   tar -czf "dist/qgateway-${{ matrix.triple }}.tar.gz" -C dist/qgateway-dist .
                   rm -rf dist/qgateway-dist
 
