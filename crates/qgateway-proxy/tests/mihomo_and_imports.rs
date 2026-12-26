@@ -730,8 +730,15 @@ fn psiphon_requires_owner_binary_and_config_and_forces_loopback() {
 
     let (cfg_path, args) = build_psiphon_args(dir.path(), "ps-us", 42050).expect("psiphon args");
     assert!(cfg_path.starts_with(dir.path()));
-    assert!(args.windows(2).any(|w| w == ["--interface", "127.0.0.1"]));
-    assert!(args.windows(2).any(|w| w == ["--port", "42050"]));
+    // Flag names match the official ConsoleClient's Go flag parser. The
+    // SOCKS port and interface come from the config JSON
+    // (`LocalSocksProxyPort`, `ListenInterface`), which
+    // `write_psiphon_config` pins to the managed port and `127.0.0.1`;
+    // this binary exits quietly when `-listenInterface` is passed, so
+    // loopback binding is enforced through the config only.
+    assert!(args.windows(2).any(|w| w[0] == "--config"));
+    assert!(args.windows(2).any(|w| w[0] == "--serverList"));
+    assert!(args.windows(2).any(|w| w[0] == "--dataRootDirectory"));
 
     let written = write_psiphon_config(dir.path(), "ps-us", &validated).expect("write psiphon conf");
     assert!(written.starts_with(dir.path()));

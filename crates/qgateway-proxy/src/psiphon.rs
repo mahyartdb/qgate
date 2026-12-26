@@ -142,19 +142,13 @@ pub fn build_psiphon_args(
     let args = vec![
         "--config".to_owned(),
         config_path.to_string_lossy().into_owned(),
-        "--server-list".to_owned(),
+        "--serverList".to_owned(),
         config_dir
             .join(format!("psiphon-{proxy_name}-server-list"))
             .to_string_lossy()
             .into_owned(),
-        "--data-store-directory".to_owned(),
+        "--dataRootDirectory".to_owned(),
         config_dir.join(&data_dir_name).to_string_lossy().into_owned(),
-        "--format".to_owned(),
-        "notices".to_owned(),
-        "--interface".to_owned(),
-        LOOPBACK_HOST.to_owned(),
-        "--port".to_owned(),
-        listen_port.to_string(),
     ];
 
     Ok((config_path, args))
