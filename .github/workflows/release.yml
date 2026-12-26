@@ -39,6 +39,17 @@ jobs:
               with:
                   cache-on-failure: true
 
+            # The release carries the built frontend; build it here.
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 22
+                  cache: npm
+
+            - name: Build frontend
+              run: |
+                  npm ci
+                  npm run build
+
             - name: Build release binary
               run: cargo build --release --bin qgate
 
