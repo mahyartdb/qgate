@@ -329,6 +329,7 @@ jobs:
                   config = {
                       "LocalSocksProxyPort": 42030,
                       "EgressRegion": "US",
+                      "EmitDiagnosticNotices": True,
                       "PropagationChannelId": "FFFFFFFFFFFFFFFF",
                       "SponsorId": "FFFFFFFFFFFFFFFF",
                       "TargetServerEntry": entry,
