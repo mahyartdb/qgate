@@ -243,7 +243,7 @@ One process owns every Dependency. It must outlive requests, restart a crashed c
 Host process
   ├── the Supervisor (a tick, host only)
   │     ├── mihomo          one process, one listener per Proxy
-  │     └── psiphon client  one process per region (later)
+  │     └── psiphon client  one process per enabled psiphon Proxy, keyed by name
   ├── the queue worker      a child of `start`, not of `serve`
   └── the HTTP server
 ```
@@ -253,7 +253,7 @@ Rules:
 - **One mihomo.** One process, one listener per Proxy, `listen: 127.0.0.1` hardcoded in the generated config with no per-Proxy override. `external-controller` on `127.0.0.1` with a random secret generated at `init`. Everyone's traffic is counted from `/connections` and attributed approximately; reloads are validated before they are sent, because `PUT /configs` drops every live connection.
 - **The plaintext exception, stated.** mihomo needs a config file holding every proxy password and the controller secret. It is written `0600` inside a `0700` folder in the Data folder, and its contents are credentials. Encrypting the database does not protect this file. This is the weakest point in the design and the price of using mihomo. A test asserts the generated YAML has no `0.0.0.0`, a controller secret, and port inside the assigned pool.
 - **Download on click.** `qgateway deps install` fetches the official release, checks a pinned SHA-256, and writes it into the Data folder. Never from `releases/latest`; a tag and digest are pinned in `capabilities.toml` per platform. mihomo's `main` branch is a different MIT project; release tags are GPL-3.0. The binary is never bundled in a release asset and never linked.
-- **Kinds.** Mihomo carries Share links, WireGuard files, proxy URLs, Subscriptions, OpenVPN fields once a `.ovpn` parser exists, and WARP. The Psiphon client carries Psiphon regions. No other Dependency in v1.
+- **Kinds.** Mihomo carries Share links, WireGuard files, proxy URLs, Subscriptions, `.ovpn` files, and WARP. The Psiphon client carries Psiphon regions. No other Dependency in v1.
 - **Supervisor shape.** A singleton built by the first host tick, holding `Arc<Mutex<Supervised>>`. Children are started with Laravel's `Process` with `.forever()` and polled with `running()`; nobody awaits `wait()` inside a tick, because cancellation would kill the child. On Windows the Host assigns every child to a Job Object with kill-on-job-close, created before the first child; the Host itself starts outside any job.
 - **Tests.** A fake controller over HTTP and a fake dependency binary (a script that echoes notices) so package tests need no mihomo installed. The spike measures the real one.
 
@@ -433,7 +433,7 @@ Three tiers, and the matrix says which tier proved each row.
 | **Recorded** | HTTP replays per external API (Cloudflare, providers), refreshed monthly by hand | CI |
 | **Live** | `qgateway doctor --live`, and the two spikes | by hand, per release, with the Owner's own accounts |
 
-Zero of the six external surfaces can run in CI: Cloudflare deploys a Worker and rewrites rules; Psiphon needs issued IDs; WARP registers an identity per run; Vercel and Netlify consume deploy quota; provider streaming costs tokens and fails roughly 1 in 20 runs. A suite that called them would fail 5 to 15 percent of runs and teach nobody to trust it.
+Most external surfaces still run by hand because they need the Owner's accounts: Cloudflare deploys a Worker and rewrites rules; WARP registers an identity per run; Vercel consumes deploy quota; provider streaming costs tokens and fails roughly 1 in 20 runs. The manual `release-verify` workflow covers what needs no Owner account: clean-runner installer/lifecycle/terminal close, OpenVPN against a local easy-rsa server, and Psiphon against a private `psiphond` with the run's own IDs.
 
 **The matrix is generated, not written.** `capabilities.toml` is the source: id, surface, state, test ids, evidence, date. `docs/matrix.md` is rendered from it. CI fails if the rendered Markdown differs, if a row names a test that does not exist, or if a row is `shipped` without the Owner's commit. States: `absent`, `spike`, `partial`, `tested-offline`, `tested-live`, `shipped`. An agent may move a row up to `tested-live`. Only the Owner moves a row to `shipped`.
 
@@ -506,10 +506,15 @@ Read at the pinned framework version and run. Everything else below is a guess w
 - Psiphon terms answered 2026-12-27 from https://psiphon.ca/en/terms.html (§3, binding English version, updated 2026-11-02): "You may connect to the Psiphon network only using client applications published by us. Connections from modified or third-party clients may be blocked." The tunnel-core code is GPL-3.0 and the Terms say that restriction "does not limit any rights you have under the open-source licences". Qgateway never bundles the binary and never ships IDs; the Owner supplies both and carries the Terms question. The binary repo (Psiphon-Labs/psiphon-tunnel-core-binaries) hosts release-candidate `psiphond` and client binaries; Qgateway's placeholder IDs remain clearly labeled and non-connecting.
 - The AutoZcoder Psiphon-ID question is unchanged: no IDs in this repo, placeholders only.
 
+**Verified 2026-12-27, Psiphon supervision, Netlify refusal, macOS CI, release v0.1.3**
+- Psiphon supervision live (release-verify run 52139461400, release v0.1.3): the job started its own `psiphond` (open-source, OSSH on 127.0.0.1:9999) and the official `psiphon-tunnel-core` client, imported a Proxy with `TargetServerEntry`, and the Host supervised the child: import 200, egress through the listener at 127.0.0.1:42000 returned 200 (`4.154.103.107`), `/api/proxy/ps-own/check` returned `ok:true`, and psiphond logged 6701 bytes. Three config fixes came out of the runs: `build_psiphon_args` uses the flags the official binary accepts (`-config`/`-serverList`/`-dataRootDirectory`, not `--format`/`--interface`/`--port`); `write_psiphon_config` drops `ListenInterface` (it takes an interface name, not `127.0.0.1`; given `127.0.0.1` the client exits 0 after its NetworkID notice; loopback is its default); and it omits `EgressRegion` when `TargetServerEntry` is present (the client errors "TargetServerEntry does not support EgressRegion"). `reconcile_psiphon` starts one child per enabled `psiphon` row under the Proxy's name, and Proxy mutations and the tick call `reconcile_dependencies` (mihomo + Psiphon). Test `the_host_supervises_a_psiphon_child_per_enabled_proxy` fails when the reconcile is removed.
+- Netlify deploy stays an honest refusal: Netlify accepts Edge Functions only as an `eszip2` bundle its own Deno edge-bundler emits (declared in `manifest.json`), which Qgateway cannot produce; the error now says so and points at the Netlify CLI. Verified against Netlify's API docs and the `netlify/build` edge-bundler source; no Netlify account was available to run one.
+- macOS CI: GitHub's hosted arm64 macOS pool has been short of machines since November 2026; a job queues about 15 minutes and is cancelled with "The job was not acquired by Runner of type hosted" and zero steps. `runner-retry.yml` re-runs only jobs cancelled with zero steps (bounded by `run_attempt`, never a real failure) and `ci.yml` cancels superseded pushes to main so they release their runner; `macos-15-intel` is the only Intel label and retires August 2027, so the gate stays on arm64 with the retry. Verified: it re-ran the macOS jobs that were cancelled on runs 52041585454, 52026656581 and 52139461400 and they passed.
+- Release v0.1.3 (run 52137244735) carries the Psiphon fixes; `installers.yml` and `release-verify.yml` ran against it.
+
 **Not verified here, and why**
-- The Host supervising a Psiphon child itself (`seam.rs` skips `kind == "psiphon"`): the ConsoleClient launch was hand-run against Qgateway's own generated config and args, not through a running Host. The supervision path for Psiphon children is unbuilt work.
 - A physical clean Linux or macOS machine (C7): the installers ran on GitHub runners only.
-- Netlify Relay deploy: no Netlify account was tested; the transport refuses it before any network call.
+- A Netlify deploy: no account was available; the refusal is deliberate and covered by `netlify_refuses_honestly_without_touching_the_network`.
 - `qgateway init`/`start`/`update` verified on Windows and in CI runners; Windows SmartScreen and macOS Gatekeeper behaviour on a physical clean machine is still untested.
 
 **Verified by building, still to do**
@@ -520,7 +525,6 @@ Read at the pinned framework version and run. Everything else below is a guess w
 **Not verified, and why**
 - Whether Psiphon's official console client is meant to be redistributed by third parties. Psiphon's README links the binaries repo; its Terms of Service, section 3, say you may connect "only using client applications published by us", and section 2 say the services are for individuals. Qgateway never ships or downloads the client, so the question is the Owner's, answered in Settings. Read from the binding English ToS on 2026-12-27; recorded under the 2026-12-27 verification block.
 - Whether AutoZcoder's Psiphon IDs were issued to anyone identifiable. They are not placeholders. Qgateway ships no IDs; placeholders from Psiphon's own test config are the default and the Owner may replace them.
-- Whether the Host supervises a Psiphon child itself: it does not yet. `seam.rs` skips `kind == "psiphon"` rows and the import validates and stores the config; the launch shape was verified by hand 2026-12-27 against the official binary. Building the supervision seam is the remaining work.
 - Whether an `.ovpn` file survives mihomo's OpenVPN outbound. It does: mihomo v1.19.25 (the pin) ships the `openvpn` outbound (since v1.19.25), requires an inline tls-crypt key, and supports AES-128-GCM/AES-256-GCM with SHA256 — verified live in CI 2026-12-27 with egress 200 through an imported `.ovpn`.
 - Whether the Cloudflare Email Routing limits and the Worker CPU cap behave as documented for a 1 MB and a 10 MB message: measured by the mailbox spike on 2026-12-23; the numbers are in `capabilities.toml` and `docs/matrix.md`.
 - Whether the framework's test harness marks a crate's own tables under `refresh_database`. Package tests therefore use their own temporary database.
