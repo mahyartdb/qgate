@@ -770,7 +770,108 @@ async fn server_tick_starts_enabled_mihomo_when_no_child_is_managed() {
     supervisor.stop_all().await.unwrap();
 }
 
+#[laravel::test]
+async fn the_host_supervises_a_psiphon_child_per_enabled_proxy() {
+    let env = common::TestEnv::new();
+    let app = env.build_app();
+    let supervisor = Arc::clone(app.resolve::<qgateway_proxy::ProxyService>().await.supervisor());
+    app.command("migrate").await.assert_successful();
+
+    // A stand-in for the Owner's Psiphon client: a program that ignores its
+    // arguments and stays alive, since the real client is never downloaded.
+    #[cfg(windows)]
+    let fake_client = {
+        let path = env.dir.path().join("fake-psiphon.bat");
+        std::fs::write(&path, "@echo off\r\nping 127.0.0.1 -n 30 > NUL\r\n").unwrap();
+        path
+    };
+    #[cfg(not(windows))]
+    let fake_client = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = env.dir.path().join("fake-psiphon");
+        std::fs::write(&path, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+
+    app.scope(async || {
+        // Imported with a binary that is not there: stored, and no child.
+        let missing = env.dir.path().join("no-such-psiphon");
+        app.post("/api/proxy/import")
+            .json(json!({
+                "name": "ps-supervised",
+                "kind": "psiphon",
+                "binary_path": missing.to_string_lossy(),
+                "region": "US",
+                "config": qgateway_proxy::public_test_placeholder_config("US", 42020),
+            }))
+            .await
+            .assert_ok();
+        assert!(!supervisor.is_running("ps-supervised"));
+
+        // The Owner supplies the client: importing with a binary that is
+        // present starts one child under the Proxy's own name, with a
+        // confined config that pins loopback and the managed port.
+        app.delete("/api/proxy/ps-supervised").await.assert_ok();
+        app.post("/api/proxy/import")
+            .json(json!({
+                "name": "ps-supervised",
+                "kind": "psiphon",
+                "binary_path": fake_client.to_string_lossy(),
+                "region": "US",
+                "config": qgateway_proxy::public_test_placeholder_config("US", 42020),
+            }))
+            .await
+            .assert_ok();
+
+        assert!(
+            supervisor.is_running("ps-supervised"),
+            "an enabled Psiphon Proxy with its binary present is supervised"
+        );
+        let snapshot = supervisor.status("ps-supervised").expect("child is managed");
+        assert_eq!(snapshot.state, qgateway_proxy::ProcessState::Running);
+        let pid = snapshot.pid.expect("a real process");
+        assert!(process_exists(pid), "the Psiphon child is a live OS process");
+
+        let written = std::fs::read_to_string(env.config_dir.join("psiphon-ps-supervised.conf")).unwrap();
+        assert!(written.contains("\"ListenInterface\": \"127.0.0.1\""), "{written}");
+        assert!(!written.contains("0.0.0.0"), "{written}");
+        assert!(std::fs::metadata(env.config_dir.join("psiphon-ps-supervised-data")).is_ok());
+
+        // The server tick leaves a healthy child alone.
+        let first_pid = snapshot.pid;
+        app.tick("proxy:supervisor").await.unwrap();
+        assert_eq!(supervisor.status("ps-supervised").unwrap().pid, first_pid);
+
+        // Disabling the Proxy stops its child; deleting it forgets the child.
+        app.post("/api/proxy/ps-supervised/disable").await.assert_ok();
+        assert!(!supervisor.is_running("ps-supervised"));
+
+        app.post("/api/proxy/ps-supervised/enable").await.assert_ok();
+        assert!(supervisor.is_running("ps-supervised"));
+
+        app.delete("/api/proxy/ps-supervised").await.assert_ok();
+        assert!(!supervisor.is_running("ps-supervised"));
+        assert!(supervisor.status("ps-supervised").is_none());
+    })
+    .await;
+
+    supervisor.stop_all().await.unwrap();
+}
+
 /// Whether a process with this pid still exists, from the operating system.
+#[cfg(not(windows))]
+fn process_exists(pid: u32) -> bool {
+    // The system `kill` with signal 0 probes for a process without
+    // delivering anything, and needs no crate for it.
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 #[cfg(windows)]
 fn process_exists(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;

@@ -70,15 +70,18 @@ pub async fn supervisor_tick(service: Inject<ProxyService>) {
     }
 
     // A fresh Host (or one whose vault just opened) has no managed child
-    // yet: start mihomo for enabled Proxies once the vault can open their
-    // credentials. A crashed child is left to the backoff above, and an
-    // Unready one stays unready until a Proxy mutation reconciles it.
-    if service.supervisor().status("mihomo").is_none() && service.store().is_open() {
+    // yet: start mihomo for enabled mihomo-backed Proxies once the vault can
+    // open their credentials. A crashed child is left to the backoff above,
+    // and an Unready one stays unready until a Proxy mutation reconciles it.
+    if service.store().is_open() {
         let binary = service.default_mihomo_binary_path();
-        if binary.is_file()
-            && let Err(error) = service.reconcile_mihomo(&binary).await
-        {
-            tracing::warn!(%error, "could not start mihomo for enabled Proxies");
+        if binary.is_file() && service.supervisor().status("mihomo").is_none() {
+            let _ = service.reconcile_mihomo(&binary).await;
+        }
+        // Psiphon children are keyed by Proxy name, so a Host that has just
+        // opened its vault has none of them yet either.
+        if let Err(error) = service.reconcile_psiphon().await {
+            tracing::warn!(%error, "could not start Psiphon for enabled Proxies");
         }
     }
 }
@@ -484,7 +487,9 @@ pub mod handler {
             return Err(err.into());
         }
 
-        let _ = service.reconcile_mihomo(&service.default_mihomo_binary_path()).await;
+        let _ = service
+            .reconcile_dependencies(&service.default_mihomo_binary_path())
+            .await;
 
         Ok(laravel::axum::Json(json!({
             "name": name,
@@ -515,7 +520,9 @@ pub mod handler {
         let Some((kind, _, port_i64)) = load_proxy_row(&name).await? else {
             return Err(ProxyNotFound(name).into());
         };
-        let _ = service.reconcile_mihomo(&service.default_mihomo_binary_path()).await;
+        let _ = service
+            .reconcile_dependencies(&service.default_mihomo_binary_path())
+            .await;
         let port = u16::try_from(port_i64).unwrap_or(0);
         Ok(laravel::axum::Json(json!({
             "name": name,
@@ -543,7 +550,9 @@ pub mod handler {
         let Some((kind, _, port_i64)) = load_proxy_row(&name).await? else {
             return Err(ProxyNotFound(name).into());
         };
-        let _ = service.reconcile_mihomo(&service.default_mihomo_binary_path()).await;
+        let _ = service
+            .reconcile_dependencies(&service.default_mihomo_binary_path())
+            .await;
         let port = u16::try_from(port_i64).unwrap_or(0);
         Ok(laravel::axum::Json(json!({
             "name": name,
@@ -629,7 +638,9 @@ pub mod handler {
         if kind == "warp" {
             let _ = WarpStore::over_secret_store(service.store_arc()).forget(&name).await;
         }
-        let _ = service.reconcile_mihomo(&service.default_mihomo_binary_path()).await;
+        let _ = service
+            .reconcile_dependencies(&service.default_mihomo_binary_path())
+            .await;
 
         Ok(laravel::axum::Json(json!({ "deleted": name })))
     }

@@ -16,7 +16,7 @@ use laravel::db;
 use crate::checks::{CheckProber, TcpCheckProber};
 use crate::import::StoredProxyConfig;
 use crate::mihomo::{MihomoConfig, generate_controller_secret, is_listener_port, write_config};
-use crate::supervisor::{ChildSpec, ProcessSnapshot, Supervisor};
+use crate::supervisor::{ChildSpec, ProcessSnapshot, ProcessState, Supervisor};
 use crate::warp::{WarpRegistrar, WarpStore};
 
 /// Vault key under which the stable mihomo `external-controller` secret is sealed.
@@ -374,6 +374,118 @@ impl ProxyService {
 
         let snapshot = self.supervisor.start(spec)?;
         Ok(Some(snapshot))
+    }
+
+    /// Bring every supervised Dependency in line with the Proxy table:
+    /// mihomo for the mihomo-backed rows, and one Psiphon child per enabled
+    /// `psiphon` row. Called after any Proxy mutation and from the tick.
+    pub async fn reconcile_dependencies(&self, binary_path: &Path) -> Result<Option<ProcessSnapshot>, String> {
+        let mihomo = self.reconcile_mihomo(binary_path).await;
+        let psiphon = self.reconcile_psiphon().await;
+        match (mihomo, psiphon) {
+            (Ok(snapshot), Ok(())) => Ok(snapshot),
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        }
+    }
+
+    /// Reconcile the supervised Psiphon children against the enabled
+    /// `psiphon` rows: one child per enabled row, keyed by the Proxy's name,
+    /// each with its own confined config and data folder.
+    ///
+    /// - Rows that are disabled or gone have their child stopped.
+    /// - A row whose Owner-supplied binary is missing is left alone and
+    ///   named in the log; Qgateway downloads no Psiphon client.
+    /// - A row already running under the same binary is not restarted.
+    pub async fn reconcile_psiphon(&self) -> Result<(), String> {
+        let enabled = true;
+        let kind_psiphon = "psiphon";
+        let rows = db::query!(
+            "SELECT name, config_sealed, listen_port FROM proxies WHERE kind = {kind_psiphon} AND enabled = {enabled} ORDER BY name ASC"
+        )
+        .select()
+        .await
+        .map_err(|e| format!("failed to query enabled Psiphon Proxies for reconcile: {e}"))?;
+
+        if !self.store.is_open() {
+            return Ok(());
+        }
+
+        let mut wanted: Vec<String> = Vec::new();
+        for row in rows {
+            let name: String = row
+                .try_get("name")
+                .map_err(|e| format!("failed to read Proxy name: {e}"))?;
+            let sealed_ref: String = row
+                .try_get("config_sealed")
+                .map_err(|e| format!("failed to read Proxy config_sealed: {e}"))?;
+            let port_i64: i64 = row
+                .try_get("listen_port")
+                .map_err(|e| format!("failed to read Proxy listen_port: {e}"))?;
+
+            let Some(raw) = self
+                .store
+                .open(&sealed_ref)
+                .await
+                .map_err(|e| format!("failed to open Psiphon Proxy `{name}` from SecretStore: {e}"))?
+            else {
+                return Err(format!(
+                    "Psiphon Proxy `{name}` credentials could not be opened from SecretStore (vault locked or rotated)"
+                ));
+            };
+            let stored = StoredProxyConfig::from_sealed_json(&raw)
+                .map_err(|e| format!("corrupted Psiphon Proxy `{name}`: {e}"))?;
+            let StoredProxyConfig::Psiphon {
+                binary_path,
+                config_json,
+                region,
+                ..
+            } = stored
+            else {
+                continue;
+            };
+
+            let port = u16::try_from(port_i64)
+                .ok()
+                .filter(|port| is_listener_port(*port))
+                .ok_or_else(|| format!("Psiphon Proxy `{name}` has an out-of-range listen port {port_i64}"))?;
+
+            let binary = PathBuf::from(&binary_path);
+            if !binary.is_file() {
+                if self.supervisor.status(&name).is_some() {
+                    let _ = self.supervisor.stop(&name).await;
+                }
+                tracing::info!(
+                    proxy = %name,
+                    path = %binary.display(),
+                    "Psiphon client binary is not present; the Owner supplies it (Qgateway ships none)"
+                );
+                continue;
+            }
+
+            let validated = crate::psiphon::validate_psiphon_config(&binary_path, &config_json, &region, port)
+                .map_err(|e| format!("Psiphon Proxy `{name}` is no longer valid: {e}"))?;
+            let (_config_path, args) = crate::psiphon::build_psiphon_args(&self.config_dir, &name, port)?;
+            let data_dir = self.config_dir.join(format!("psiphon-{name}-data"));
+            let _ = std::fs::create_dir_all(&data_dir);
+            crate::psiphon::write_psiphon_config(&self.config_dir, &name, &validated)?;
+
+            let spec = ChildSpec::new(name.clone(), binary, args)?;
+            let needs_start = match self.supervisor.status(&name) {
+                Some(snapshot) => snapshot.state != ProcessState::Running,
+                None => true,
+            };
+            if needs_start {
+                self.supervisor.start(spec)?;
+            }
+            wanted.push(name);
+        }
+
+        for snapshot in self.supervisor.list() {
+            if snapshot.name != "mihomo" && !wanted.contains(&snapshot.name) {
+                let _ = self.supervisor.stop(&snapshot.name).await;
+            }
+        }
+        Ok(())
     }
 }
 
