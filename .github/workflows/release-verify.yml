@@ -308,15 +308,17 @@ jobs:
                   ls -l
                   "$work/psiphond" -config "$work/server/psiphond.config" run > "$work/psiphond.out" 2>&1 &
                   server_pid=$!
-                  trap 'kill $server_pid 2>/dev/null || true' EXIT
+                  trap 'kill $server_pid 2>/dev/null || true; pkill -f "$work/psiphond" 2>/dev/null || true' EXIT
                   i=0
-                  while [ "$i" -lt 50 ]; do
-                    if grep -q '"msg":"listening"' "$work/psiphond.out" 2>/dev/null; then break; fi
+                  listening=""
+                  while [ "$i" -lt 100 ]; do
+                    if ss -ltn | grep -q ':9999 '; then listening=1; break; fi
                     i=$((i + 1))
                     sleep 0.2
                   done
-                  cat "$work/psiphond.out"
-                  grep -q '"msg":"listening"' "$work/psiphond.out"
+                  echo "psiphond stdout:"; cat "$work/psiphond.out" 2>/dev/null || true
+                  echo "psiphond log:"; tail -n 20 "$work/psiphond.log" 2>/dev/null || true
+                  test -n "$listening"
 
                   # The client config Qgateway will validate and pin to loopback:
                   # own server entry, own IDs, no remote server list.
@@ -326,7 +328,6 @@ jobs:
                   work, entry = sys.argv[1], sys.argv[2]
                   config = {
                       "LocalSocksProxyPort": 42030,
-                      "LocalHttpProxyPort": 0,
                       "PropagationChannelId": "FFFFFFFFFFFFFFFF",
                       "SponsorId": "FFFFFFFFFFFFFFFF",
                       "TargetServerEntry": entry,
