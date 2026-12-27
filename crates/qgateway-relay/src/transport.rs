@@ -32,10 +32,11 @@ const MULTIPART_CONTENT_TYPE: &str = concat!("multipart/form-data; boundary=", "
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Netlify Edge Functions reach the API only as a Deno-bundled artifact
-/// (`netlify.toml` plus a compiled bundle under
-/// `.netlify/internal/edge-functions/`), which Qgateway cannot produce.
-const NETLIFY_UNSUPPORTED: &str = "netlify: Netlify deploy requires a site with functions enabled; supply the site id and deploy manually \u{2014} the generated script is on the Relay page.";
+/// Netlify Edge Functions reach the API only as a bundle Netlify's own Deno
+/// bundler emits (`eszip2`, declared in a `manifest.json` under
+/// `.netlify/internal/edge-functions/`), which Qgateway cannot produce. The
+/// Netlify CLI, not Qgateway, makes one.
+const NETLIFY_UNSUPPORTED: &str = "netlify: Netlify deploys Edge Functions only as a bundle its own Deno bundler emits, which Qgateway cannot produce. Deploy the generated script yourself with the Netlify CLI (`netlify deploy`) with RELAY_SECRET set as an environment variable \u{2014} the script is on the Relay page.";
 
 /// Talks to the real Cloudflare, Vercel and Netlify APIs.
 #[derive(Debug, Clone)]

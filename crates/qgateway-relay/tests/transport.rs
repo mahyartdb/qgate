@@ -683,7 +683,7 @@ async fn netlify_refuses_honestly_without_touching_the_network() {
         .expect_err("Netlify is an honest refusal");
     assert_eq!(
         error.message,
-        "netlify: Netlify deploy requires a site with functions enabled; supply the site id and deploy manually \u{2014} the generated script is on the Relay page."
+        "netlify: Netlify deploys Edge Functions only as a bundle its own Deno bundler emits, which Qgateway cannot produce. Deploy the generated script yourself with the Netlify CLI (`netlify deploy`) with RELAY_SECRET set as an environment variable \u{2014} the script is on the Relay page."
     );
 
     let error = remove(&transport, Platform::Netlify, "nl-edge", None)
