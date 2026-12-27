@@ -10,7 +10,9 @@ permissions:
 
 concurrency:
     group: ${{ github.workflow }}-${{ github.ref }}
-    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    # A superseded run must give its runner back: the macOS pool is short,
+    # and an outdated build holding one delays the one that matters.
+    cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
 
 jobs:
     rust:

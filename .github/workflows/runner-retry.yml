@@ -1,0 +1,52 @@
+# Re-runs a job that GitHub cancelled because no hosted runner was ever
+# acquired. Since November 2026 the macOS arm64 pool is short of machines: a
+# job queues for about 15 minutes and is then cancelled with
+# "The job was not acquired by Runner of type hosted" and zero steps run.
+#
+# Only that case is re-run. A job that got a runner and failed, or timed out,
+# is left red so a real failure is never hidden. Bounded by `run_attempt`.
+name: Runner retry
+
+on:
+    workflow_run:
+        workflows: ['CI', 'Release', 'Installers', 'Release verification']
+        types: [completed]
+
+permissions:
+    actions: write
+    contents: read
+
+jobs:
+    retry:
+        name: Re-run jobs that never got a runner
+        runs-on: ubuntu-latest
+        steps:
+            - name: Re-run only the jobs that were cancelled before starting
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  REPO: ${{ github.repository }}
+                  RUN_ID: ${{ github.event.workflow_run.id }}
+                  ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+                  CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+              run: |
+                  set -euo pipefail
+                  max_attempts=4
+                  if [ "$CONCLUSION" != "failure" ] && [ "$CONCLUSION" != "cancelled" ]; then
+                    echo "run $RUN_ID ended '$CONCLUSION'; nothing to retry"
+                    exit 0
+                  fi
+                  if [ "$ATTEMPT" -ge "$max_attempts" ]; then
+                    echo "::warning::run $RUN_ID is at attempt $ATTEMPT of $max_attempts; leaving it for a person"
+                    exit 0
+                  fi
+                  # A job that never got a runner has no steps and no runner name.
+                  ids="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+                    --jq '[.jobs[] | select((.conclusion == "cancelled") and ((.steps | length) == 0)) | .id] | join(" ")')"
+                  if [ -z "$ids" ]; then
+                    echo "no job was cancelled for want of a runner; the failure is real"
+                    exit 0
+                  fi
+                  for id in $ids; do
+                    echo "re-running job $id (attempt $ATTEMPT)"
+                    gh api --method POST "repos/$REPO/actions/jobs/$id/rerun" >/dev/null
+                  done
