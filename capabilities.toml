@@ -111,7 +111,7 @@ tests = [
     "extract_reads_a_zip_and_a_gzip_archive",
     "verify_bytes_sha256_matches_and_rejects",
 ]
-note = "Milestone one Home shell complete and tested offline + hand-run on Windows 2026-12-17: init, start, stop, restart, status, reset-password, backup (with C11 version check + pre-migration backup), doctor, deps, login + vault (Argon2id 256 MiB / 2 passes), browser Password change (re-wraps data key preserving sealed Credentials and invalidates other Sessions), Menu from shared props, Settings, Log, Console (J8), installers (install.ps1, install.sh), CI workflow, signing manifest, and third-party notices. Tests pass on windows-latest, ubuntu-latest and macos-latest (CI run 51294552476, 2026-12-23), including the Linux and macOS start/stop halves. Windows installer hand-run 2026-12-23 in a clean temp folder: asked for a folder, printed SHA-256, installed qgateway.exe with matching hash, added the folder to user PATH (new shell resolved qgateway.exe; second run said PATH already contains it). install.sh logic smoke-tested under Git Bash with a Linux uname shim (prompt, SHA-256 print, 755 install, .bashrc PATH line). Live 2026-12-25: deps install downloads and verifies the pinned mihomo archive into data/proxy/bin; --version prints qgateway 0.1.0; doctor --live unlocks the vault from the Owner Password or --password-stdin and checks enabled LLM Endpoints, Proxy listeners, Relay credentials and Mailbox Domains live (verified: LLM 200, Proxy 127.0.0.1:42000 ok, Cloudflare and Vercel Relay credentials 200). Release v0.1.0 published 2026-12-25 (workflow run 51699057308): qgateway-x86_64-pc-windows-msvc.zip, qgateway-x86_64-unknown-linux-gnu.tar.gz, qgateway-aarch64-apple-darwin.tar.gz and SHA256SUMS.txt. Windows installer installed qgateway.exe from the release with GITHUB_TOKEN (archive checksum verified, PATH added, --version printed qgateway 0.1.0); installers workflow run 51702285998 ran install.sh on ubuntu-latest and macos-latest against the release, verified the archive checksum, installed qgateway 0.1.0 and wrote the PATH entry."
+note = "Milestone one Home shell complete and tested offline + hand-run on Windows 2026-12-17: init, start, stop, restart, status, reset-password, backup (with C11 version check + pre-migration backup), doctor, deps, login + vault (Argon2id 256 MiB / 2 passes), browser Password change (re-wraps data key preserving sealed Credentials and invalidates other Sessions), Menu from shared props, Settings, Log, Console (J8), installers (install.ps1, install.sh), CI workflow, signing manifest, and third-party notices. Tests pass on windows-latest, ubuntu-latest and macos-latest (CI run 51294552476, 2026-12-23), including the Linux and macOS start/stop halves. Windows installer hand-run 2026-12-23 in a clean temp folder: asked for a folder, printed SHA-256, installed qgateway.exe with matching hash, added the folder to user PATH (new shell resolved qgateway.exe; second run said PATH already contains it). install.sh logic smoke-tested under Git Bash with a Linux uname shim (prompt, SHA-256 print, 755 install, .bashrc PATH line). Live 2026-12-25: deps install downloads and verifies the pinned mihomo archive into data/proxy/bin; --version prints qgateway 0.1.0; doctor --live unlocks the vault from the Owner Password or --password-stdin and checks enabled LLM Endpoints, Proxy listeners, Relay credentials and Mailbox Domains live (verified: LLM 200, Proxy 127.0.0.1:42000 ok, Cloudflare and Vercel Relay credentials 200). Release v0.1.0 published 2026-12-25 (workflow run 51699057308): qgateway-x86_64-pc-windows-msvc.zip, qgateway-x86_64-unknown-linux-gnu.tar.gz, qgateway-aarch64-apple-darwin.tar.gz and SHA256SUMS.txt. Windows installer installed qgateway.exe from the release with GITHUB_TOKEN (archive checksum verified, PATH added, --version printed qgateway 0.1.0); installers workflow run 51702285998 ran install.sh on ubuntu-latest and macos-latest against the release, verified the archive checksum, installed qgateway 0.1.0 and wrote the PATH entry. The repository went public 2026-12-25 and release v0.1.1 was published 2026-12-27 (workflow run 52025151415): the archives now also carry resources/views/app.html and public/build, which the Host serves from beside the binary. Anonymous downloads verified: Windows installer from the release (checksum verified, init/deps/start/login 200/stop/update against the release zip all green), installers workflow run 52026656581 on ubuntu-latest and macos-latest, and release-verify workflow run 52026332901: install.sh on both runners, init → start in a pty → terminal closed → Host still answering → login 200 → stop, and the OpenVPN run above."
 owner_commit = ""
 
 [[capability]]
@@ -290,10 +290,13 @@ id = "proxy"
 title = "Proxies: Psiphon"
 crate_path = "crates/qgateway-proxy"
 surface = "psiphon-tunnel-core child process per region (Owner-supplied binary and config)"
-state = "tested-offline"
+state = "tested-live"
 milestone = false
-tests = ["psiphon_requires_owner_binary_and_config_and_forces_loopback"]
-note = "Owner supplies binary and Psiphon config; Qgateway ships no binary and no proprietary IDs; loopback-only SOCKS5 args and confined config writer verified offline."
+tests = [
+    "psiphon_requires_owner_binary_and_config_and_forces_loopback",
+    "loopback_tcp_check_prober_and_restart_policy_math",
+]
+note = "Owner supplies binary and Psiphon config; Qgateway ships no binary and no proprietary IDs; loopback-only SOCKS5 args and confined config writer verified offline. Live 2026-12-27 on Windows: the official psiphon-tunnel-core-i686 build (Psiphon-Labs binaries repo, sha256 1e211bdd...) accepted Qgateway's placeholder config and flags and opened a SOCKS5 listener on 127.0.0.1:<managed port> (ListeningSocksProxyPort notice, TCP connect ok) with no Psiphon IDs; the same run fixed build_psiphon_args to the flags that binary accepts (-config/-serverList/-dataRootDirectory; port and interface come from the config JSON, and passing -listenInterface makes that build exit quietly with status 0). The supervision seam itself (qgateway spawning the child) remains offline-tested: the ConsoleClient launch was hand-run, not through the Host."
 owner_commit = ""
 
 [[capability]]
@@ -315,10 +318,13 @@ id = "proxy"
 title = "Proxies: OpenVPN files"
 crate_path = "crates/qgateway-proxy"
 surface = ".ovpn directive allowlist parser and structured mihomo outbound"
-state = "tested-offline"
+state = "tested-live"
 milestone = false
-tests = ["wireguard_and_openvpn_importers_and_two_hop_chain_validation"]
-note = "Strict .ovpn directive allowlist and inline <ca>/<cert>/<key>/<tls-auth> parser; refuses up, down, script-security, plugin, management, and external file paths with clear diagnostics."
+tests = [
+    "wireguard_and_openvpn_importers_and_two_hop_chain_validation",
+    "migrations_run_on_temp_sqlite_and_routes_answer",
+]
+note = "Strict .ovpn directive allowlist and inline <ca>/<cert>/<key>/<tls-crypt> parser; refuses up, down, script-security, plugin, management, external file paths, and inline <tls-auth> (mihomo v1.19.25's OpenVPN outbound requires an inline tls-crypt key and supports AES-128-GCM/AES-256-GCM with SHA256) with clear diagnostics. Live 2026-12-27 in CI (release-verify workflow): an easy-rsa EC server with tls-crypt on ubuntu-latest, the imported .ovpn through qgateway 0.1.1, mihomo started the OpenVPN outbound and egress through the socks listener returned 200. The first live attempt found the parser refusing inline <tls-crypt> while accepting <tls-auth>, which no server with tls-crypt could accept; fixed."
 owner_commit = ""
 
 [[capability]]

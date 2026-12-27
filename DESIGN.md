@@ -497,10 +497,20 @@ Read at the pinned framework version and run. Everything else below is a guess w
 - Installers workflow run 51702285998: `install.sh` on ubuntu-latest and macos-latest downloaded the release archive through the API with `GITHUB_TOKEN`, verified its SHA-256, installed the binary, printed `qgateway 0.1.0`, and wrote the PATH entry to the shell rc file.
 - `qgateway update` against the release zip: replaced a placeholder target with the archive's `qgateway.exe` (the target printed `qgateway 0.1.0`), and a corrupted checksum line exited 1 with the target untouched.
 
+**Verified 2026-12-27, on Windows and in CI, by live hand-runs and the release-verify workflow**
+- The repository is public; anonymous release downloads work. Release v0.1.1 (workflow run 52025151415) ships the binary plus `resources/views/app.html` and `public/build` — a Host installed without them answered `/login` with 500 `the view app doesn't exist`; that live failure added the frontend to the archives and both installers.
+- Windows anonymous install of v0.1.1: archive checksum verified, frontend installed, `qgateway init` (fixed: init spawned a sibling named `qgate.exe`, so the installed `qgateway.exe` could not migrate its own install; it now runs its own current executable), `deps install`, `start`, login page 200, login 200, `stop`, and `qgateway update` against the release zip replaced the binary (wrong-checksum refusal re-verified).
+- `release-verify` run 52026332901 on ubuntu-latest and macos-latest: `install.sh` anonymous install, init, start inside a pty, the pty closed while the Host kept answering, login 200, and stop — the real-terminal-close detach question, answered on both runners.
+- OpenVPN live (same CI run): an easy-rsa EC server with tls-crypt on the runner, the imported `.ovpn` through qgateway 0.1.1, mihomo started the `openvpn` outbound, and egress through the socks listener returned 200. The first attempt found the parser refusing inline `<tls-crypt>` while mihomo v1.19.25's OpenVPN outbound requires it (and supports only AES-128-GCM/AES-256-GCM with SHA256); `parse_openvpn` now accepts `<tls-crypt>`, refuses `<tls-auth>` with that reason, and validates cipher/auth/cert-key combinations.
+- Psiphon launch shape live: the official `psiphon-tunnel-core-i686` binary (sha256 `1e211bdd...`) accepted Qgateway's placeholder config and opened a SOCKS5 listener on `127.0.0.1:<managed port>`; the run fixed `build_psiphon_args` to `-config/-serverList/-dataRootDirectory` (port and interface come from the config JSON; `-listenInterface` makes that build exit quietly with status 0). The Host's own supervision seam stays offline-tested.
+- Psiphon terms answered 2026-12-27 from https://psiphon.ca/en/terms.html (§3, binding English version, updated 2026-11-02): "You may connect to the Psiphon network only using client applications published by us. Connections from modified or third-party clients may be blocked." The tunnel-core code is GPL-3.0 and the Terms say that restriction "does not limit any rights you have under the open-source licences". Qgateway never bundles the binary and never ships IDs; the Owner supplies both and carries the Terms question. The binary repo (Psiphon-Labs/psiphon-tunnel-core-binaries) hosts release-candidate `psiphond` and client binaries; Qgateway's placeholder IDs remain clearly labeled and non-connecting.
+- The AutoZcoder Psiphon-ID question is unchanged: no IDs in this repo, placeholders only.
+
 **Not verified here, and why**
-- A clean-machine Linux or macOS installer run (C7): no Linux or macOS machine was available locally; WSL could not start (virtualization disabled). The installer workflow ran `install.sh` against the published release on GitHub's ubuntu-latest and macos-latest runners (run 51702285998), not on a physical clean machine.
-- A Netlify Relay deploy: no Netlify account was tested; the transport refuses it before any network call and is covered by offline tests only.
-- Whether the Host survives its terminal closing on Linux or macOS in a real terminal: CI runs the detached Host from a test process, not from a closed terminal window.
+- The Host supervising a Psiphon child itself (`seam.rs` skips `kind == "psiphon"`): the ConsoleClient launch was hand-run against Qgateway's own generated config and args, not through a running Host. The supervision path for Psiphon children is unbuilt work.
+- A physical clean Linux or macOS machine (C7): the installers ran on GitHub runners only.
+- Netlify Relay deploy: no Netlify account was tested; the transport refuses it before any network call.
+- `qgateway init`/`start`/`update` verified on Windows and in CI runners; Windows SmartScreen and macOS Gatekeeper behaviour on a physical clean machine is still untested.
 
 **Verified by building, still to do**
 - A backend crate registering routes from a service provider, with the application crate serving its pages. This is the first step of milestone one and the thing that decides §2.
@@ -508,9 +518,10 @@ Read at the pinned framework version and run. Everything else below is a guess w
 - Whether `Host::is_server()` is false inside the queue worker spawned by `start`.
 
 **Not verified, and why**
-- Whether Psiphon's official console client is meant to be redistributed by third parties. Psiphon's README links the binaries repo; its Terms of Service, section 3, say you may connect "only using client applications published by us", and section 2 say the services are for individuals. Qgateway never ships or downloads the client, so the question is the Owner's, answered in Settings.
+- Whether Psiphon's official console client is meant to be redistributed by third parties. Psiphon's README links the binaries repo; its Terms of Service, section 3, say you may connect "only using client applications published by us", and section 2 say the services are for individuals. Qgateway never ships or downloads the client, so the question is the Owner's, answered in Settings. Read from the binding English ToS on 2026-12-27; recorded under the 2026-12-27 verification block.
 - Whether AutoZcoder's Psiphon IDs were issued to anyone identifiable. They are not placeholders. Qgateway ships no IDs; placeholders from Psiphon's own test config are the default and the Owner may replace them.
-- Whether an `.ovpn` file survives mihomo's OpenVPN outbound. It exists (docs list the fields), but mihomo takes fields, not a file. The parser and its allowlist of directives are unbuilt work.
+- Whether the Host supervises a Psiphon child itself: it does not yet. `seam.rs` skips `kind == "psiphon"` rows and the import validates and stores the config; the launch shape was verified by hand 2026-12-27 against the official binary. Building the supervision seam is the remaining work.
+- Whether an `.ovpn` file survives mihomo's OpenVPN outbound. It does: mihomo v1.19.25 (the pin) ships the `openvpn` outbound (since v1.19.25), requires an inline tls-crypt key, and supports AES-128-GCM/AES-256-GCM with SHA256 — verified live in CI 2026-12-27 with egress 200 through an imported `.ovpn`.
 - Whether the Cloudflare Email Routing limits and the Worker CPU cap behave as documented for a 1 MB and a 10 MB message: measured by the mailbox spike on 2026-12-23; the numbers are in `capabilities.toml` and `docs/matrix.md`.
 - Whether the framework's test harness marks a crate's own tables under `refresh_database`. Package tests therefore use their own temporary database.
 - Whether `cargo tree` in a two-application workspace resolves one `laravel-rust`. To be checked before crates are published.
@@ -535,7 +546,7 @@ Each step ends with its gate green before the next begins.
 | 9 | The Log page and both log tables | one row per surface action; canary absent |
 | 10 | `qgateway-llm`: Endpoints, LLM Keys, conversion, streaming commit rule | recorded replays for both shapes; one live run per Endpoint. Done 2026-12-23 (two Endpoints, both shapes, cross-shape, Responses, streams) |
 | 11 | The two spikes, with numbers | the matrix records them; the spike branch is deleted. Both spikes run 2026-12-23, numbers in the matrix |
-| 12 | Installers, signing manifest, third-party notices | clean machine, three systems. Windows installer hand-run 2026-12-23 and against release v0.1.0 2026-12-25; `install.sh` verified against the release in CI on ubuntu-latest and macos-latest 2026-12-25 (run 51702285998); physical clean Linux/macOS machines remain manual |
+| 12 | Installers, signing manifest, third-party notices | clean machine, three systems. Windows installer hand-run 2026-12-23 and against releases v0.1.0/v0.1.1 2026-12-25/27 (anonymous, checksum verified); `install.sh` verified against releases in CI on ubuntu-latest and macos-latest (runs 51702285998, 52026656581); pty terminal-close and OpenVPN egress verified in CI run 52026332901; physical clean machines remain manual |
 
 Steps 1 to 7 must be green before any feature code. Step 5 is the one that decides whether §2 and §3 are real.
 
