@@ -834,7 +834,9 @@ async fn the_host_supervises_a_psiphon_child_per_enabled_proxy() {
         assert!(process_exists(pid), "the Psiphon child is a live OS process");
 
         let written = std::fs::read_to_string(env.config_dir.join("psiphon-ps-supervised.conf")).unwrap();
-        assert!(written.contains("\"ListenInterface\": \"127.0.0.1\""), "{written}");
+        let rendered: serde_json::Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(rendered["EgressRegion"], "US");
+        assert!(rendered.get("ListenInterface").is_none(), "{written}");
         assert!(!written.contains("0.0.0.0"), "{written}");
         assert!(std::fs::metadata(env.config_dir.join("psiphon-ps-supervised-data")).is_ok());
 

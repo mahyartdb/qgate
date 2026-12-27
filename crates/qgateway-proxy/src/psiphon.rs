@@ -103,12 +103,16 @@ pub fn validate_psiphon_config(
         return Err(ImportError::new("Psiphon config JSON must be an object"));
     };
 
-    // Refuse any attempt to bind Psiphon to a non-loopback interface.
+    // Refuse any attempt to bind Psiphon to a non-loopback interface. The
+    // official client's default is loopback, and `ListenInterface` takes an
+    // interface name, not an IP: a config naming `127.0.0.1` there makes the
+    // client exit quietly after its NetworkID notice. So only the loopback
+    // marker is accepted here and `write_psiphon_config` drops the key.
     if let Some(iface) = obj.get("ListenInterface").and_then(serde_json::Value::as_str)
         && iface != LOOPBACK_HOST
     {
         return Err(ImportError::new(format!(
-            "Psiphon ListenInterface `{iface}` violates loopback-only rule (must be `{LOOPBACK_HOST}`)"
+            "Psiphon ListenInterface `{iface}` violates loopback-only rule (must be `{LOOPBACK_HOST}` or absent; the client binds loopback by default)"
         )));
     }
 
@@ -154,8 +158,12 @@ pub fn build_psiphon_args(
     Ok((config_path, args))
 }
 
-/// Write the validated Psiphon config JSON with hardcoded loopback interface
-/// and port strictly inside `config_dir` (C12 confinement, `0700`/`0600`).
+/// Write the validated Psiphon config JSON with the managed SOCKS port and
+/// region, inside `config_dir` (C12 confinement, `0700`/`0600`).
+///
+/// `ListenInterface` is removed if present: the official client binds its
+/// local proxies to loopback by default, and that setting takes an interface
+/// name, not `127.0.0.1` — given `127.0.0.1` the client exits quietly.
 pub fn write_psiphon_config(
     config_dir: &Path,
     proxy_name: &str,
@@ -167,18 +175,23 @@ pub fn write_psiphon_config(
         return Err("Psiphon config JSON must be an object".to_owned());
     };
 
-    obj.insert(
-        "ListenInterface".to_owned(),
-        serde_json::Value::String(LOOPBACK_HOST.to_owned()),
-    );
+    obj.remove("ListenInterface");
     obj.insert(
         "LocalSocksProxyPort".to_owned(),
         serde_json::Value::from(config.listen_port),
     );
-    obj.insert(
-        "EgressRegion".to_owned(),
-        serde_json::Value::String(config.region.clone()),
-    );
+    // A `TargetServerEntry` names one server (an Owner-owned psiphond); the
+    // Psiphon client refuses a config that also selects an EgressRegion
+    // ("TargetServerEntry does not support EgressRegion"). Only a public
+    // network config takes the region.
+    if obj.contains_key("TargetServerEntry") {
+        obj.remove("EgressRegion");
+    } else {
+        obj.insert(
+            "EgressRegion".to_owned(),
+            serde_json::Value::String(config.region.clone()),
+        );
+    }
 
     let rendered =
         serde_json::to_string_pretty(&parsed).map_err(|e| format!("failed to render Psiphon config: {e}"))?;

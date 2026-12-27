@@ -328,8 +328,6 @@ jobs:
                   work, entry = sys.argv[1], sys.argv[2]
                   config = {
                       "LocalSocksProxyPort": 42030,
-                      "EgressRegion": "US",
-                      "EmitDiagnosticNotices": True,
                       "PropagationChannelId": "FFFFFFFFFFFFFFFF",
                       "SponsorId": "FFFFFFFFFFFFFFFF",
                       "TargetServerEntry": entry,

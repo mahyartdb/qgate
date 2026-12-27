@@ -743,8 +743,26 @@ fn psiphon_requires_owner_binary_and_config_and_forces_loopback() {
     let written = write_psiphon_config(dir.path(), "ps-us", &validated).expect("write psiphon conf");
     assert!(written.starts_with(dir.path()));
     let body = std::fs::read_to_string(&written).unwrap();
-    assert!(body.contains("127.0.0.1"));
+    let rendered: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(rendered["LocalSocksProxyPort"], 42050);
+    assert_eq!(rendered["EgressRegion"], "US");
+    assert!(
+        rendered.get("ListenInterface").is_none(),
+        "the client binds loopback by default; ListenInterface with an IP makes it exit"
+    );
     assert!(!body.contains("0.0.0.0"));
+
+    // An Owner-owned server entry cannot carry an EgressRegion: the client
+    // refuses that combination.
+    let mut owned: serde_json::Value = serde_json::from_str(&placeholder).unwrap();
+    owned["TargetServerEntry"] = serde_json::Value::String("302030".into());
+    let owned_text = owned.to_string();
+    let owned_valid = validate_psiphon_config("/opt/psiphon/bin", &owned_text, "US", 42051).unwrap();
+    let owned_path = write_psiphon_config(dir.path(), "ps-own", &owned_valid).unwrap();
+    let owned_written: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&owned_path).unwrap()).unwrap();
+    assert_eq!(owned_written["TargetServerEntry"], "302030");
+    assert!(owned_written.get("EgressRegion").is_none(), "{owned_written}");
 }
 
 #[laravel::test]
