@@ -269,3 +269,134 @@ jobs:
                     echo "::warning::could not read the server status file to confirm the client session; the egress answer is the evidence"
                   fi
                   echo "openvpn live ok"
+
+    psiphon-live:
+        name: Psiphon child supervised by the Host
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Install release anonymously through install.sh
+              env:
+                  VERSION: ${{ inputs.version }}
+              run: |
+                  set -euo pipefail
+                  target="$RUNNER_TEMP/qgateway-psiphon"
+                  printf '%s\n' "$target" | ./scripts/install.sh --version "$VERSION"
+                  test -x "$target/qgateway"
+                  "$target/qgateway" --version
+
+            # Qgateway ships no Psiphon client and no Psiphon network IDs. This
+            # run stands up its own Psiphon server with the open-source
+            # `psiphond` and connects the official console client to it, so no
+            # Psiphon Inc. network is touched and the IDs are this run's own.
+            - name: Run a private Psiphon server and tunnel through the Host-supervised client
+              run: |
+                  set -euo pipefail
+                  target="$RUNNER_TEMP/qgateway-psiphon"
+                  work="$RUNNER_TEMP/psiphon-work"
+                  bin="https://github.com/Psiphon-Labs/psiphon-tunnel-core-binaries/raw/master"
+                  mkdir -p "$work/server" "$work/client-data"
+                  curl -fsSL -o "$work/psiphond" "$bin/psiphond/psiphond"
+                  curl -fsSL -o "$work/psiphon-tunnel-core" "$bin/linux/psiphon-tunnel-core-x86_64"
+                  chmod +x "$work/psiphond" "$work/psiphon-tunnel-core"
+                  sha256sum "$work/psiphond" "$work/psiphon-tunnel-core"
+
+                  cd "$work/server"
+                  "$work/psiphond" -ipaddress 127.0.0.1 -protocol OSSH:9999 -logFilename "$work/psiphond.log" generate
+                  ls -l
+                  "$work/psiphond" -config "$work/server/psiphond.config" run > "$work/psiphond.out" 2>&1 &
+                  server_pid=$!
+                  trap 'kill $server_pid 2>/dev/null || true' EXIT
+                  i=0
+                  while [ "$i" -lt 50 ]; do
+                    if grep -q '"msg":"listening"' "$work/psiphond.out" 2>/dev/null; then break; fi
+                    i=$((i + 1))
+                    sleep 0.2
+                  done
+                  cat "$work/psiphond.out"
+                  grep -q '"msg":"listening"' "$work/psiphond.out"
+
+                  # The client config Qgateway will validate and pin to loopback:
+                  # own server entry, own IDs, no remote server list.
+                  entry="$(cat "$work/server/server-entry.dat")"
+                  python3 - "$work" "$entry" <<'PY'
+                  import json, sys
+                  work, entry = sys.argv[1], sys.argv[2]
+                  config = {
+                      "LocalSocksProxyPort": 42030,
+                      "LocalHttpProxyPort": 0,
+                      "PropagationChannelId": "FFFFFFFFFFFFFFFF",
+                      "SponsorId": "FFFFFFFFFFFFFFFF",
+                      "TargetServerEntry": entry,
+                  }
+                  open(f"{work}/client-config.json", "w").write(json.dumps(config))
+                  PY
+
+                  cd "$target"
+                  ./qgateway init --data-dir data > "$work/init.out" 2>&1
+                  pw="$(sed -n 's/^Setup password: //p' "$work/init.out" | head -n 1)"
+                  test -n "$pw"
+                  port=18083
+                  base="http://127.0.0.1:$port"
+                  ./qgateway start --data-dir data --port "$port"
+                  cleanup() {
+                    ./qgateway stop --data-dir data >/dev/null 2>&1 || true
+                    echo "=== qgateway log ==="
+                    tail -n 60 "$target/data/qgateway.log" || true
+                    echo "=== psiphond log ==="
+                    tail -n 40 "$work/psiphond.log" 2>/dev/null || true
+                  }
+                  trap cleanup EXIT
+                  i=0
+                  while [ "$i" -lt 100 ]; do
+                    code="$(curl -s -H "Host: 127.0.0.1:$port" -o /dev/null -w '%{http_code}' "$base/login" || true)"
+                    if [ "$code" = "200" ]; then break; fi
+                    i=$((i + 1))
+                    sleep 0.2
+                  done
+                  jar="$work/jar.txt"
+                  curl -s -c "$jar" -H "Host: 127.0.0.1:$port" "$base/login" -o /dev/null
+                  xsrf="$(awk '$6=="XSRF-TOKEN" {print $7}' "$jar" | tail -n 1)"
+                  payload="$(PW="$pw" python3 -c 'import json, os; print(json.dumps({"username": "admin", "password": os.environ["PW"]}))')"
+                  code="$(curl -s -b "$jar" -c "$jar" -H "Host: 127.0.0.1:$port" -H "Origin: $base" -H "X-XSRF-TOKEN: $xsrf" -H 'Content-Type: application/json' -d "$payload" -o /dev/null -w '%{http_code}' "$base/login")"
+                  echo "login -> $code"
+                  case "$code" in
+                    200|302) ;;
+                    *) exit 1 ;;
+                  esac
+                  xsrf="$(awk '$6=="XSRF-TOKEN" {print $7}' "$jar" | tail -n 1)"
+                  body="$(python3 -c 'import json, sys; print(json.dumps({"name": "ps-own", "kind": "psiphon", "binary_path": sys.argv[1], "region": "US", "config": open(sys.argv[2]).read()}))' "$work/psiphon-tunnel-core" "$work/client-config.json")"
+                  code="$(curl -s -b "$jar" -c "$jar" -H "Host: 127.0.0.1:$port" -H "Origin: $base" -H "X-XSRF-TOKEN: $xsrf" -H 'Content-Type: application/json' -d "$body" -o "$work/import.out" -w '%{http_code}' "$base/api/proxy/import")"
+                  echo "import -> $code $(cat "$work/import.out")"
+                  test "$code" = "200"
+
+                  # The Host allocates the SOCKS port from its managed range
+                  # and pins the config to it; read it from the import answer.
+                  socks_port="$(python3 -c 'import json, re, sys; m = re.search(r"socks5h://127\.0\.0\.1:(\d+)", open(sys.argv[1]).read()); print(m.group(1) if m else "")' "$work/import.out")"
+                  test -n "$socks_port"
+                  echo "socks port: $socks_port"
+                  echo "=== written psiphon config ==="
+                  cat "$target/data/proxy/psiphon-ps-own.conf" || true
+
+                  # The Host supervises the client: its SOCKS listener comes up
+                  # on the pinned loopback port and tunnels to our own server.
+                  ok=""
+                  i=0
+                  while [ "$i" -lt 75 ]; do
+                    code="$(curl -s --max-time 10 --socks5-hostname "127.0.0.1:$socks_port" -o "$work/egress.txt" -w '%{http_code}' https://api.ipify.org || true)"
+                    if [ "$code" = "200" ]; then ok=1; break; fi
+                    i=$((i + 1))
+                    sleep 2
+                  done
+                  echo "egress through the supervised Psiphon client -> $code body: $(cat "$work/egress.txt" 2>/dev/null || true)"
+                  code="$(curl -s -b "$jar" -H "Host: 127.0.0.1:$port" -H "Origin: $base" -H "X-XSRF-TOKEN: $xsrf" -H 'Content-Type: application/json' -d '{}' -o "$work/check.out" -w '%{http_code}' "$base/api/proxy/ps-own/check")"
+                  echo "proxy check -> $code $(cat "$work/check.out")"
+                  code="$(curl -s -b "$jar" -H "Host: 127.0.0.1:$port" -H "Origin: $base" -H "X-XSRF-TOKEN: $xsrf" -o "$work/list.out" -w '%{http_code}' "$base/api/proxy")"
+                  echo "proxy list -> $code $(cat "$work/list.out")"
+                  if [ -z "$ok" ]; then
+                    echo "::error::egress through the Host-supervised Psiphon client did not succeed"
+                    exit 1
+                  fi
+                  echo "psiphon live ok"
