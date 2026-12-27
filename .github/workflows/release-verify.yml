@@ -328,12 +328,26 @@ jobs:
                   work, entry = sys.argv[1], sys.argv[2]
                   config = {
                       "LocalSocksProxyPort": 42030,
+                      "EgressRegion": "US",
                       "PropagationChannelId": "FFFFFFFFFFFFFFFF",
                       "SponsorId": "FFFFFFFFFFFFFFFF",
                       "TargetServerEntry": entry,
                   }
                   open(f"{work}/client-config.json", "w").write(json.dumps(config))
                   PY
+
+                  # Probe the official client against our server first, so a
+                  # failure names the client instead of the Host.
+                  "$work/psiphon-tunnel-core" --config "$work/client-config.json" --dataRootDirectory "$work/client-data" > "$work/client-probe.out" 2>&1 &
+                  cpid=$!
+                  sleep 12
+                  if kill -0 "$cpid" 2>/dev/null; then
+                    echo "client probe still running"
+                    kill "$cpid" 2>/dev/null || true
+                  else
+                    echo "client probe exited on its own"
+                  fi
+                  cat "$work/client-probe.out"
 
                   cd "$target"
                   ./qgateway init --data-dir data > "$work/init.out" 2>&1
