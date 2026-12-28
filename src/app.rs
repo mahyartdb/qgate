@@ -81,6 +81,62 @@ pub fn configure() -> ApplicationBuilder {
                 .name("llm-traffic-retention")
                 .when(|host| host.is_server());
         })
+        // The application's own JSON routes (`/api/settings`,
+        // `/api/client-keys`) are registered with the Owner's pages, so the
+        // framework does not class them as its `api` group: a caller that
+        // sends no `Accept` gets an HTML error page for a wrong verb where
+        // every Capability `/api/*` path gets JSON. The error handler
+        // renders from a snapshot taken before any middleware runs, so a
+        // header set in middleware is too late; re-render the finished
+        // response instead. A browser that asks for HTML still gets the page.
+        .with_errors(|errors, _| {
+            errors.respond(|response, _error, request| {
+                use laravel::http::header::{ACCEPT, CONTENT_TYPE};
+                let path = request.uri().path();
+                let is_application_json_route = matches!(path, "/api/settings" | "/api/client-keys");
+                let is_html = response
+                    .headers()
+                    .get(CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.starts_with("text/html"));
+                let asks_for_html = request
+                    .headers()
+                    .get(ACCEPT)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.contains("text/html"));
+                if !is_application_json_route || asks_for_html {
+                    return response;
+                }
+
+                // A guest is sent to the login page; a Client is refused.
+                let to_login = response.status().as_u16() == 302
+                    && response
+                        .headers()
+                        .get(laravel::http::header::LOCATION)
+                        .and_then(|value| value.to_str().ok())
+                        .is_some_and(|location| location.contains("/login"));
+                if to_login {
+                    return (
+                        laravel::http::StatusCode::UNAUTHORIZED,
+                        laravel::http::Json(serde_json::json!({ "message": "Unauthenticated." })),
+                    )
+                        .into_response();
+                }
+
+                if is_html {
+                    let status = response.status();
+                    let message = match status.as_u16() {
+                        405 => "Method Not Allowed",
+                        403 => "Forbidden",
+                        404 => "Not Found",
+                        _ => "Server Error",
+                    };
+                    return (status, laravel::http::Json(serde_json::json!({ "message": message }))).into_response();
+                }
+
+                response
+            });
+        })
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
         .with_auth(|auth, _| {

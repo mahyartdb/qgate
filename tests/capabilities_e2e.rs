@@ -300,6 +300,54 @@ async fn local_key_switch_applies_live_and_enforces_client_keys(app: Application
         .assert_unauthorized();
 }
 
+/// The application's own JSON routes sit with the Owner's pages, outside the
+/// framework's `api` group, so a caller that sends no `Accept` at all would
+/// otherwise be answered with HTML: a framework error page for a wrong verb,
+/// or a redirect to the login page for a guest. Every other `/api/*` path
+/// answers JSON whatever `Accept` says. These two must match.
+#[laravel::test]
+async fn the_application_json_routes_answer_json_even_when_accept_says_nothing(app: Application) {
+    // A wrong verb: a JSON 405, never an HTML error page.
+    let refused = app.get("/api/settings").header("Accept", "*/*").await;
+    assert_eq!(refused.status(), 405, "{}", refused.text());
+    assert!(
+        refused
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("application/json")),
+        "/api/settings must answer JSON to a wrong verb, got {:?}: {}",
+        refused.header("content-type"),
+        refused.text()
+    );
+    assert!(!refused.text().contains("<html"), "/api/settings answered an HTML page");
+
+    // A guest with no Accept: a JSON 401, never a redirect to the login page.
+    let guest = app.get("/api/client-keys").header("Accept", "*/*").await;
+    assert_eq!(guest.status(), 401, "guest on /api/client-keys: {}", guest.text());
+    assert!(
+        guest
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("application/json")),
+        "a guest must be refused in JSON, got {:?}: {}",
+        guest.header("content-type"),
+        guest.text()
+    );
+    assert!(guest.header("location").is_none(), "a JSON API must not redirect");
+
+    // A browser that asks for a page still gets one: the redirect to login.
+    let browser = app.get("/api/client-keys").header("Accept", "text/html").await;
+    assert_eq!(browser.status(), 302, "a browser is sent to the login page");
+    assert!(
+        browser
+            .header("location")
+            .is_some_and(|location| location.contains("/login"))
+    );
+
+    // The Owner's pages are untouched.
+    let page = app.get("/login").header("Accept", "*/*").await;
+    assert_eq!(page.status(), 200);
+    assert!(page.text().contains("<html"), "the login page is still a page");
+}
+
 /// Full LLM Capability wired through the real Vault seam: Endpoint creation
 /// seals Credential in vault, LLM Key required on `/v1/*`, `/v1/models`
 /// filters by Key, `/v1/chat/completions` hits real upstream with decrypted
