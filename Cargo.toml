@@ -24,14 +24,16 @@ members = [
 [workspace.dependencies]
 # The one framework pin, named once: every crate asks for this, so
 # `cargo tree -i laravel-rust` can only ever show one copy.
-laravel = { package = "laravel-rust", version = "=0.3.0" }
+laravel = { package = "laravel-rust", version = "=0.7.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net"] }
 tracing = "0.1"
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
-getrandom = "0.3"
+# `std` is named here, not inherited: `getrandom::Error` implements
+# `std::error::Error` only under it, and no dependency enables it any more.
+getrandom = { version = "0.3", features = ["std"] }
 sha2 = "0.11"
 hex = "0.4"
 subtle = "2.6"

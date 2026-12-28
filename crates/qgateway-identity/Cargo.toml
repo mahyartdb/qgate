@@ -11,7 +11,7 @@ description = "The Identity Capability: names, usernames and passwords made on R
 # The one framework pin. Only what this crate uses: no database (the
 # Capability keeps nothing), no Inertia (the application owns every
 # page), no templates.
-laravel = { package = "laravel-rust", version = "=0.3.0", default-features = false }
+laravel = { workspace = true, default-features = false }
 
 # The Value's JSON shape, for the Interface's reply and the Command's.
 serde = { version = "1", features = ["derive"] }
