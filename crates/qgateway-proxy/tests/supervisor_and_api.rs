@@ -861,6 +861,63 @@ async fn the_host_supervises_a_psiphon_child_per_enabled_proxy() {
     supervisor.stop_all().await.unwrap();
 }
 
+/// A chain must never use a chain as a hop: the second chain's outbound
+/// would dial through the first chain's listener, itself dialling through its
+/// entry, so the real path would be three hops. `validate_two_hop_chain`
+/// documents that rule; this pins it through the Interface, for a chain in
+/// either position, and checks nothing was stored.
+#[laravel::test]
+async fn a_chain_cannot_use_a_chain_as_a_hop() {
+    let env = common::TestEnv::new();
+    let app = env.build_app();
+    app.command("migrate").await.assert_successful();
+
+    app.scope(async || {
+        for (name, port) in [("hop-a", 9051), ("hop-b", 9052)] {
+            app.post("/api/proxy/import")
+                .json(json!({ "name": name, "kind": "proxy_url", "url": format!("socks5h://127.0.0.1:{port}") }))
+                .await
+                .assert_ok();
+        }
+
+        let first = app
+            .post("/api/proxy/import")
+            .json(json!({ "name": "chain-one", "kind": "chain", "hops": ["hop-a", "hop-b"] }))
+            .await;
+        assert_eq!(first.status(), 200, "first chain: {}", first.text());
+
+        for (hops, position) in [
+            (vec!["chain-one", "hop-b"], "entry"),
+            (vec!["hop-a", "chain-one"], "exit"),
+        ] {
+            let refused = app
+                .post("/api/proxy/import")
+                .json(json!({ "name": "chain-two", "kind": "chain", "hops": hops }))
+                .await;
+            assert_eq!(
+                refused.status(),
+                422,
+                "a chain whose {position} is a chain must be refused: {}",
+                refused.text()
+            );
+            assert!(
+                refused.text().contains("`chain-one`") && refused.text().contains("another chain"),
+                "the refusal names the hop and the reason: {}",
+                refused.text()
+            );
+        }
+
+        let listed = app.get("/api/proxy").await.assert_ok().json();
+        let names: Vec<String> = listed["proxies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(!names.contains(&"chain-two".to_owned()), "{names:?}");
+    })
+    .await;
+}
 /// Whether a process with this pid still exists, from the operating system.
 #[cfg(not(windows))]
 fn process_exists(pid: u32) -> bool {

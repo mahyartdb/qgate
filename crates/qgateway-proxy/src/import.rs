@@ -1167,9 +1167,10 @@ pub fn validate_two_hop_chain(
     };
 
     if !entry_chainable || !exit_chainable {
-        return Err(ImportError::new(
-            "Proxy chain hops must both be mihomo outbounds (Psiphon runs as a separate Dependency)",
-        ));
+        let hop = if !entry_chainable { entry } else { exit };
+        return Err(ImportError::new(format!(
+            "Proxy chain hop `{hop}` cannot be used: a chain's hops must be ordinary Proxies, not a Psiphon client or another chain"
+        )));
     }
 
     Ok((entry.clone(), exit.clone()))

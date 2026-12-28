@@ -396,7 +396,10 @@ pub mod handler {
                         let hop: Option<String> = hop_json
                             .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
                             .and_then(|v| v.into_iter().next());
-                        known_outbounds.push((n.clone(), k != "psiphon"));
+                        // A chain is not a hop: chaining through one would make a
+                        // path longer than the two hops a chain promises.
+                        let chainable = k != "psiphon" && k != "chain";
+                        known_outbounds.push((n.clone(), chainable));
                         existing_hops.push((n, hop));
                     }
 

@@ -512,6 +512,19 @@ fn wireguard_and_openvpn_importers_and_two_hop_chain_validation() {
     assert!(check_chain_cycle("exit-us", "entry-jp", &existing).is_err());
     assert!(check_chain_cycle("exit-us", "entry-jp", &[]).is_ok());
 
+    // A chain row is stored under its own name with only its ENTRY hop, so the
+    // walk sees edges `chain -> entry`. Two chains sharing one entry (a
+    // diamond) is not a cycle and must be accepted; a path that returns to
+    // its own entry is a cycle.
+    let stored = vec![("chain-one".to_owned(), Some("chain-entry".to_owned()))];
+    assert!(check_chain_cycle("chain-exit", "chain-entry", &stored).is_ok());
+    let looped = vec![
+        ("chain-one".to_owned(), Some("chain-entry".to_owned())),
+        ("chain-entry".to_owned(), Some("x".to_owned())),
+    ];
+    assert!(check_chain_cycle("x", "chain-one", &looped).is_err());
+    assert!(check_chain_cycle("h", "c", &[("c".to_owned(), Some("h".to_owned()))]).is_err());
+
     // Port allocation picks lowest unused port in 42000..=49999.
     assert_eq!(allocate_listen_port(&[]).unwrap(), 42000);
     assert_eq!(allocate_listen_port(&[42000, 42001]).unwrap(), 42002);
