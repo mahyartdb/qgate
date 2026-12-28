@@ -92,6 +92,24 @@ impl Install {
     fn database_bytes(&self) -> Vec<u8> {
         std::fs::read(self.program_folder().join("data").join("qgateway.sqlite")).unwrap()
     }
+
+    /// The Owner's bcrypt hash as it lies in the database file. Opening the
+    /// file would change it, so the hash is read out of the raw bytes. Only
+    /// the hash is compared, never the whole file: SQLite may move its write
+    /// ahead log back into the file when a reader closes, which rewrites
+    /// pages and the header without changing any row.
+    fn password_hash(&self) -> Vec<u8> {
+        let bytes = self.database_bytes();
+        let start = bytes
+            .windows(4)
+            .position(|window| window == b"$2y$")
+            .expect("the database holds the Owner's bcrypt hash");
+        bytes[start..]
+            .iter()
+            .copied()
+            .take_while(|byte| byte.is_ascii_graphic())
+            .collect()
+    }
 }
 
 fn binary_name() -> String {
@@ -123,7 +141,7 @@ fn reset_password_and_backup_on_a_real_install() {
     assert!(ok, "init failed:\n{out}\n{err}");
     let first = Install::password_shown(&out);
     assert!(!first.is_empty(), "init printed a Setup password:\n{out}");
-    let hash_before = install.database_bytes();
+    let hash_before = install.password_hash();
 
     // reset-password replaces the hash and the sealed data key, so the
     // old password is gone, the new one is not stored as shown, and the
@@ -134,7 +152,11 @@ fn reset_password_and_backup_on_a_real_install() {
     assert!(!second.is_empty(), "reset-password printed a Setup password:\n{out}");
     assert_ne!(first, second, "a new password was issued");
     let hash_after = install.database_bytes();
-    assert_ne!(hash_before, hash_after, "the Password hash changed in the database");
+    assert_ne!(
+        hash_before,
+        install.password_hash(),
+        "the Password hash changed in the database"
+    );
     assert!(
         !contains_bytes(&hash_after, second.as_bytes()),
         "the database must not hold the new Setup password as it was shown"
@@ -233,7 +255,7 @@ fn reset_password_asks_and_a_no_changes_nothing() {
 
     let (ok, out, err) = install.run(&["init", "--data-dir", "data"]);
     assert!(ok, "init failed:\n{out}\n{err}");
-    let hash_before = install.database_bytes();
+    let hash_before = install.password_hash();
 
     // The command is given "n" on its stdin. Its stdout and stderr are
     // captured to files by the runner, so a prompt cannot hang this test.
@@ -244,9 +266,9 @@ fn reset_password_asks_and_a_no_changes_nothing() {
         "it says so:\n{out}\n{err}"
     );
     assert_eq!(
-        install.database_bytes(),
+        install.password_hash(),
         hash_before,
-        "a no changes nothing in the database"
+        "a no changes nothing: the Owner's Password hash is the same"
     );
 
     let _ = std::fs::remove_dir_all(&install.root);
