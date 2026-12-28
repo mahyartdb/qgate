@@ -13,9 +13,10 @@ license for that crate.
 
 | Crate | Version | License |
 |-------|---------|---------|
-| laravel-rust | 0.3.0 | MIT |
+| laravel-rust | 0.7.0 | MIT |
+| aws-lc-sys | 0.48.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) |
 | argon2 | 0.6.0 | MIT OR Apache-2.0 |
-| getrandom | 0.2.17 | MIT OR Apache-2.0 |
+| getrandom | 0.2.17, 0.3.4, 0.4.4 | MIT OR Apache-2.0 |
 | tokio | 1.54.1 | MIT |
 | serde | 1.0.229 | MIT OR Apache-2.0 |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 |
@@ -34,12 +35,16 @@ license for that crate.
 | mimalloc | 0.1.52 | MIT |
 
 Also built into the binary on one platform each: `libc` 0.2.191
-(MIT OR Apache-2.0) on Linux, `windows-sys` 0.52.0 (MIT OR Apache-2.0) on
-Windows.
+(MIT OR Apache-2.0) on Linux, `windows-sys` 0.61.2 and 0.101.0 (MIT OR
+Apache-2.0) on Windows.
 
 mimalloc bundles the Microsoft `mimalloc` C library, whose license is MIT
 (copyright Microsoft Corporation and Saarland University); the crate carries
 it in the source it builds from.
+
+`aws-lc-sys` builds and links the AWS-LC cryptography library from C and
+assembly sources the crate carries; its license is the row above. It comes
+with the framework's TLS stack (`rustls`), not with a Qgateway dependency.
 
 ## Frontend dependencies (built into the Interface assets)
 

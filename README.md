@@ -41,7 +41,7 @@ npm run build
 ```
 
 The app needs Rust `1.100.1`, pinned in `rust-toolchain.toml`, and Laravel
-for Rust `0.3.0`, pinned in `Cargo.toml`.
+for Rust `0.7.0`, pinned in `Cargo.toml`.
 
 After `npm run build`, `cargo test` also checks that every page the build
 knows about exists in this crate.

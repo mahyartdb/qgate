@@ -8,7 +8,7 @@ This file merges with the operator-level `~/.config/opencode/AGENTS.md`; the rep
 
 ## Stack and pins
 
-- **Laravel for Rust, pinned exactly.** `laravel-rust = "=0.3.0"` in `Cargo.lock`, against the 0.2.0 the skeleton carries today. All twenty-one `laravel-rust-*` sub-crates have a 0.3.0 release, verified on crates.io 2026-12-09. Upgrading is one deliberate step with the whole suite green, never a drive-by `cargo update`.
+- **Laravel for Rust, pinned exactly.** `laravel-rust = "=0.7.0"` in `Cargo.lock`, against the 0.2.0 the skeleton carries today. All twenty-five `laravel-rust-*` sub-crates resolve to 0.7.0. Upgrading is one deliberate step with the whole suite green, never a drive-by `cargo update`.
 - **Rust pinned exactly.** `rust-toolchain.toml` names one channel, and the CI check fails if `rustc --version` differs from it. `rust-version` in `Cargo.toml` is a floor, not the pin. The skeleton today carries only `rust-version = "1.99"` and no toolchain file.
 - **Frontend fixed.** Inertia v3, Svelte 5, Effect 4 (schema decoding of Inertia props only), Tailwind 4. Effect is data validation; Tailwind is styling; neither replaces the other. Do not swap one for the other.
 - **SQLite only** for now (`database-sqlite`). No Postgres feature, no Redis.
@@ -126,7 +126,7 @@ A page must never be reachable in the browser while its Request is absent from t
 ## Working with the framework
 
 - Read the API at the pinned version, never from memory. `laravel-rust` ships breaking releases weekly; treat the pin as the only truth and the upgrade guide as a step, not a drive-by.
-- `laravel-rust` is the one hard pin. Every sub-crate resolves to `=0.3.0`; `cargo tree -i laravel-rust` must show one copy, and CI fails otherwise.
+- `laravel-rust` is the one hard pin. Every sub-crate resolves to `=0.7.0`; `cargo tree -i laravel-rust` must show one copy, and CI fails otherwise.
 - Packages cannot register authentication guards. Only the application registers `with_auth`. A backend crate exposes services and routes; it never implies a guard exists.
 - A package enables only the `laravel-rust` features it uses, with `default-features = false`. One crate taking defaults forces Inertia and MiniJinja onto every consumer, silently.
 - The Interface guard (DESIGN.md §4) runs in middleware owned by the application crate. A backend crate registers routes; it does not choose its own access rules.
