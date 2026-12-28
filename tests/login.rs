@@ -105,3 +105,34 @@ async fn repeated_failures_refuse_even_the_right_password(app: Application) {
 
     log_in(&app, &page, PASSWORD).await.assert_status(429).assert_guest();
 }
+
+/// C8, for the other half. A right Password that cannot open the vault
+/// counts as a failure too. The framework clears its own login count
+/// when the Password matches its hash, so only Qgateway's counter is
+/// left to count these.
+///
+/// The limit is a leaky bucket: one attempt comes back every twelve
+/// seconds, and in a debug build each vault failure costs several. So
+/// the cheap failures go first and one vault failure spends the last
+/// attempt, well inside the interval.
+#[laravel::test]
+async fn a_vault_failure_counts_toward_the_limit(app: Application) {
+    make_the_owner_with_a_vault(PASSWORD).await;
+    let page = login_page(&app).await;
+    app::vault::store(&app::vault::wrap(&app::vault::data_key(), b"a different password"))
+        .await
+        .unwrap();
+
+    // Four failures spent on a wrong Password, one attempt left.
+    for _ in 0..4 {
+        let _ = log_in(&app, &page, "wrong").await;
+    }
+
+    // Spent on the vault: refused like a wrong Password, and refused.
+    log_in(&app, &page, PASSWORD)
+        .await
+        .assert_redirect_back_with_errors(&["username"])
+        .assert_guest();
+    log_in(&app, &page, "wrong").await.assert_status(429).assert_guest();
+    assert!(!app::vault::is_open().await, "nothing was opened");
+}
