@@ -191,10 +191,10 @@ id = "llm"
 title = "LLM: Levels"
 crate_path = "crates/qgateway-llm"
 surface = "endpoint/model:level; per-Model declared Levels"
-state = "tested-offline"
+state = "tested-live"
 milestone = false
 tests = ["model_and_level_resolution_follows_design_rules", "undeclared_level_returns_400_and_expired_key_returns_401"]
-note = "Per-Model declared Levels (none, minimal, low, medium, high, xhigh, max), seed table for known providers, ollama/llama3:8b tag preservation, Key allowlist checked without Level, and 400 on undeclared Level."
+note = "Per-Model declared Levels (none, minimal, low, medium, high, xhigh, max), seed table for known providers, ollama/llama3:8b tag preservation, Key allowlist checked without Level, and 400 on undeclared Level. Live 2026-12-28 on a real Host (v0.1.3) against the Owner's Polygate gateway, one Endpoint declaring low/medium/high: poly/<model>, poly/<model>:low and poly/<model>:high each answered 200 pong with the Level stripped before upstream (the gateway 404s a model name carrying a Level); :xhigh (undeclared) 400 naming the Level; unknown model 404; no Key 401 JSON."
 owner_commit = ""
 
 [[capability]]
@@ -202,7 +202,7 @@ id = "llm"
 title = "LLM: Responses shape"
 crate_path = "crates/qgateway-llm"
 surface = "/v1/responses"
-state = "tested-offline"
+state = "tested-live"
 milestone = false
 tests = [
     "llm_responses_shape_answers_through_the_real_seams",
@@ -212,7 +212,7 @@ tests = [
     "responses_shape_refuses_what_it_does_not_store_or_translate",
     "responses_shape_requires_the_key_and_the_allowlist_like_every_v1_route",
 ]
-note = "Responses translation in both directions over the existing chat/messages machinery (no Endpoint speaks Responses). String and typed-item input, Responses SSE events with the same commit rule, tool calls as function_call items, usage normalized. previous_response_id is refused with a clear message: Qgateway stores no input items; a Program keeps its own state."
+note = "Responses translation in both directions over the existing chat/messages machinery (no Endpoint speaks Responses). String and typed-item input, Responses SSE events with the same commit rule, tool calls as function_call items, usage normalized. previous_response_id is refused with a clear message: Qgateway stores no input items; a Program keeps its own state. Live 2026-12-28 on a real Host (v0.1.3) against the Owner's Polygate gateway: string input and typed-item input both answered 200 with object=response, status=completed, output pong; streaming emitted the Responses SSE event sequence through response.completed with output_text.delta; previous_response_id was refused 400 with that message."
 owner_commit = ""
 
 [[capability]]
@@ -220,7 +220,7 @@ id = "llm"
 title = "LLM: failover list"
 crate_path = "crates/qgateway-llm"
 surface = "ordered (endpoint, model, level) triples"
-state = "tested-offline"
+state = "tested-live"
 milestone = false
 tests = [
     "failover_tries_the_next_triple_only_on_retryable_failures_and_records_every_attempt",
@@ -232,7 +232,7 @@ tests = [
     "the_failover_store_round_trips_through_set_replace_and_precedence",
     "llm_failover_list_falls_back_before_commit_through_the_real_seams",
 ]
-note = "Per-Key or global ordered backup list. Falls back only on 408, 429, 5xx, connection failure, TLS failure and timeout, only before commit, never on 400, 401, 403, 404 or 422. Cross-shape fallback converts both request and answer. Every attempt lands in llm_requests."
+note = "Per-Key or global ordered backup list. Falls back only on 408, 429, 5xx, connection failure, TLS failure and timeout, only before commit, never on 400, 401, 403, 404 or 422. Cross-shape fallback converts both request and answer. Every attempt lands in llm_requests. Live 2026-12-28 on a real Host (v0.1.3) with a per-Key list [dead endpoint, Polygate]: a request to dead/<model> logged two dead 502 errors and fell back to poly 200 with outcome failed-over, all three attempts recorded in llm_requests."
 owner_commit = ""
 
 [[capability]]
@@ -333,13 +333,14 @@ id = "proxy"
 title = "Proxies: chains"
 crate_path = "crates/qgateway-proxy"
 surface = "two Proxies in order via mihomo dialer-proxy"
-state = "tested-offline"
+state = "tested-live"
 milestone = false
 tests = [
     "wireguard_and_openvpn_importers_and_two_hop_chain_validation",
     "unbound_vault_refuses_import_and_written_mihomo_config_respects_enabled_and_chains",
+    "a_chain_cannot_use_a_chain_as_a_hop",
 ]
-note = "2-hop chain validation (refuses self-reference, cycles, and >2 hops) wired into mihomo dialer-proxy config."
+note = "2-hop chain validation (refuses self-reference, cycles, and >2 hops) wired into mihomo dialer-proxy config. A chain cannot be a hop: the importer marks chain rows unchainable and names the hop. Live 2026-12-28 on a real Host (v0.1.3): two separately registered WARP Proxies chained entry -> exit; egress through the chain listener returned warp=on with an address different from either single hop, so traffic crossed both tunnels; self-reference, one hop, three hops and an unknown hop were each refused 422 with the reason; generated YAML had no 0.0.0.0."
 owner_commit = ""
 
 [[capability]]
@@ -373,10 +374,14 @@ id = "home"
 title = "Home: require a Key locally"
 crate_path = "crates/qgateway"
 surface = "Settings switch: Clients on this machine must send a qgc_ Client Key"
-state = "tested-offline"
+state = "tested-live"
 milestone = false
-tests = ["client_keys_sha256_constant_time_verify", "local_key_switch_applies_live_and_enforces_client_keys"]
-note = "Live Settings toggle (home.require_key) enforced on /api/* (exempting /api/version, Owner Sessions, and constant-time verified qgc_ Client Keys)."
+tests = [
+    "client_keys_sha256_constant_time_verify",
+    "local_key_switch_applies_live_and_enforces_client_keys",
+    "the_application_json_routes_answer_json_even_when_accept_says_nothing",
+]
+note = "Live Settings toggle (home.require_key) enforced on /api/* (exempting /api/version, Owner Sessions, and constant-time verified qgc_ Client Keys). Live 2026-12-28 on a real Host: off, an unkeyed Client reached /api/identity/generate (200); on, the same call answered 401 JSON Client Key required without a restart, /api/version stayed 200, the Owner Session still passed, a minted qgc_ Key passed in X-Qgateway-Key and in Authorization: Bearer, a wrong Key was refused 401, and the listing showed the Key's prefix and never the Key; off again, the unkeyed call answered 200."
 owner_commit = ""
 
 [[capability]]
