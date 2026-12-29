@@ -13,6 +13,7 @@ This file merges with the operator-level `~/.config/opencode/AGENTS.md`; the rep
 - **Frontend fixed.** Inertia v3, Svelte 5, Effect 4 (schema decoding of Inertia props only), Tailwind 4. Effect is data validation; Tailwind is styling; neither replaces the other. Do not swap one for the other.
 - **SQLite only** for now (`database-sqlite`). No Postgres feature, no Redis.
 - Read the version-matched docs before using an API: `.agents/skills/writing-laravel-rust-apps/scripts/docs-path.sh`, then `<docs>/documentation.md`. Never guess an API from Laravel PHP or from memory of an older version.
+- `.agents/skills/` holds the framework's own skills, matched to the pin, with three edits of ours: every skill names `docs-path.sh` (this repo has no `docs-path.mjs`), the `store` examples drop the `Authenticated` extractor, and the `Post` example in `database-and-models` has no `body` or `votes`. Update them when the pin moves, by a three-way merge against the framework's `v<pin>` tag, never by copying over them. This file wins where a skill disagrees with it: the `ai` Cargo feature is not enabled and `laravel::ai` is not used, because the LLM Capability is the only path to a Model; and no `AI_*` key goes in `.env`, because a Credential is sealed in the vault and `.env` holds boot settings only.
 
 ## Layout
 
