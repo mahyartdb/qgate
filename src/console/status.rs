@@ -123,7 +123,7 @@ pub async fn stop_host(data_dir: &std::path::Path, console: &mut Console) -> lar
                 if Probe::ask(&host.address) == Probe::Closed {
                     break;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             Ok(0)
         }

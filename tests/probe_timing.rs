@@ -93,14 +93,20 @@ fn a_probe_attempt_is_bounded_when_the_peer_never_answers() {
 }
 
 /// The other side of the line. Nothing accepts at all: that is the one
-/// case that is `Closed`.
+/// case that is `Closed`, and it does not wait out a connect timeout.
 #[test]
 fn a_probe_of_a_closed_port_is_closed() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();
     drop(listener);
 
+    let started = Instant::now();
     assert_eq!(Probe::ask(&address), Probe::Closed);
+    assert!(
+        started.elapsed() < Duration::from_millis(400),
+        "a closed port took {:?}; the probe must not sit out the connect timeout",
+        started.elapsed()
+    );
 }
 
 /// Send one raw HTTP/1.0 request and return how long the round trip took.

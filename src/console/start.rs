@@ -9,9 +9,6 @@ use crate::host::{Probe, RunningHost, data_folder, process, program_folder};
 /// How long `start` waits for the Host to answer before giving up.
 const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// How often `start` asks the Host whether it is up yet.
-const READY_POLL: std::time::Duration = std::time::Duration::from_millis(100);
-
 /// Outcome returned by [`launch`] once the Host process is ready and recorded.
 #[derive(Debug, Clone)]
 pub struct LaunchedHost {
@@ -316,14 +313,9 @@ fn without_our_output<T>(spawn: impl FnOnce() -> std::io::Result<T>) -> std::io:
 
 /// Ask the address until it answers as Qgateway or the timeout passes.
 async fn wait_until_ready(address: &str) -> bool {
-    let deadline = std::time::Instant::now() + READY_TIMEOUT;
-    while std::time::Instant::now() < deadline {
-        let asked = address.to_owned();
-        let answer = tokio::task::spawn_blocking(move || Probe::ask(&asked)).await;
-        if let Ok(Probe::Host) = answer {
-            return true;
-        }
-        tokio::time::sleep(READY_POLL).await;
-    }
-    false
+    let asked = address.to_owned();
+    let timeout = READY_TIMEOUT;
+    tokio::task::spawn_blocking(move || Probe::wait_for_host(&asked, timeout))
+        .await
+        .unwrap_or(false)
 }

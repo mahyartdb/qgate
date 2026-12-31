@@ -128,16 +128,57 @@ impl Probe {
     /// must work with no application booted, and it must not depend on the
     /// framework's HTTP client being configured.
     pub fn ask(address: &str) -> Self {
-        use std::io::{Read, Write};
-        use std::net::{SocketAddr, TcpStream};
+        use std::net::{SocketAddr, TcpListener, TcpStream};
         use std::time::Duration;
 
         let Ok(socket) = address.parse::<SocketAddr>() else {
             return Probe::Closed;
         };
-        let Ok(mut stream) = TcpStream::connect_timeout(&socket, Duration::from_millis(500)) else {
+        // A port no socket holds has nothing to accept. A bind proves
+        // that at once, where a connect to a closed loopback port can
+        // wait out its whole timeout on a machine that drops the SYN.
+        // The listener is dropped before returning: the Host owns the
+        // port, never this probe.
+        if TcpListener::bind(socket).is_ok() {
+            return Probe::Closed;
+        }
+        let Ok(stream) = TcpStream::connect_timeout(&socket, Duration::from_millis(500)) else {
             return Probe::Closed;
         };
+
+        Self::over(stream, address)
+    }
+
+    /// Wait until a Host answers at `address`, or `timeout` passes.
+    ///
+    /// For `qgateway start`, whose Host may not have bound its port yet:
+    /// this only connects, never binds, because a bind check could take
+    /// the port the Host is about to claim. A short try is repeated
+    /// until the deadline.
+    pub fn wait_for_host(address: &str, timeout: std::time::Duration) -> bool {
+        use std::net::{SocketAddr, TcpStream};
+        use std::time::{Duration, Instant};
+
+        let Ok(socket) = address.parse::<SocketAddr>() else {
+            return false;
+        };
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if let Ok(stream) = TcpStream::connect_timeout(&socket, Duration::from_millis(10))
+                && Self::over(stream, address) == Probe::Host
+            {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    /// Ask an accepted connection for Qgateway's own marker.
+    fn over(mut stream: std::net::TcpStream, address: &str) -> Self {
+        use std::io::{Read, Write};
+        use std::time::Duration;
+
         let _ = stream.set_read_timeout(Some(Duration::from_millis(1000)));
         let _ = stream.set_write_timeout(Some(Duration::from_millis(1000)));
 
@@ -238,11 +279,60 @@ mod tests {
 
     #[test]
     fn nothing_answers_a_closed_port() {
+        // A port released by `drop(listener)` may be handed to another
+        // process before the probe reaches it, above all on Windows while
+        // the ephemeral range is busy. Pick another, bounded, so a
+        // stranger's port is never read as the probe's answer.
+        for _ in 0..16 {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            drop(listener);
+
+            match Probe::ask(&address) {
+                Probe::Host => panic!("a Qgateway Host answered on {address}, a port this test just released"),
+                Probe::Closed => return,
+                Probe::Stranger => continue,
+            }
+        }
+        panic!("every released port was taken by a stranger before the probe reached it");
+    }
+
+    /// `start` asks while its Host may not have bound the port yet. A Host
+    /// that appears after the first try is still found.
+    #[test]
+    fn waiting_for_a_host_sees_one_that_starts_late() {
+        use std::io::{Read, Write};
+
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         drop(listener);
 
-        assert_eq!(Probe::ask(&address), Probe::Closed);
+        let server_address = address.clone();
+        let server = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            let listener = std::net::TcpListener::bind(&server_address).expect("bind the freed address");
+            let (mut stream, _) = listener.accept().expect("accept the probe");
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            let body = "{\"name\":\"qgateway\",\"version\":\"0.0.0\"}";
+            let reply = format!(
+                "HTTP/1.0 200 OK\r\nX-Qgateway-Host: 1\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+        });
+
+        assert!(Probe::wait_for_host(&address, std::time::Duration::from_secs(2)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn waiting_for_a_host_gives_up_at_the_deadline() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        drop(listener);
+
+        assert!(!Probe::wait_for_host(&address, std::time::Duration::from_millis(30)));
     }
 
     /// A program that accepts and says nothing, or hangs up, is a
